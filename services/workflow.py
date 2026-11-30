@@ -181,8 +181,8 @@ def submit(assessment, expected_version, note=''):
     _need(assessment, ap.EDIT)
     if not assessment.config_snapshot_json:
         raise WorkflowError('ต้องยืนยันขอบเขต Control ก่อนส่ง')
-    if not assessment.data_classification:
-        raise WorkflowError('ต้องเลือกระดับเอกสารก่อนส่ง')
+    from services.classification import ensure_classification
+    ensure_classification(assessment)  # an older draft without a classification is settled here, not blocked
     _move(assessment, expected_version, ('draft',), 'submitted', {'submitted_at': datetime.utcnow()})
     _refresh_system_result(assessment)
     row = _new_revision(assessment, note)

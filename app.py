@@ -613,6 +613,12 @@ def create_app():
             analysis_text = check.extracted_text or ''
         retrieved_items = retrieve_relevant_items(graph, analysis_text, top_k=50)
         evidence_map = build_evidence_map(source_files, graph, json_loads) if source_files else {}
+        linked = ap.assessment_for_check(check)
+        if linked is not None:
+            # A check that belongs to a domain assessment follows the same classification rule as the domain run.
+            from services.classification import ensure_classification
+            if ensure_classification(linked):
+                db.session.commit()
         classification = (check.data_classification or 'open').lower()
         if classification not in ('open', 'confidential'):
             flash('Invalid document classification. Assessment was not sent.', 'danger')

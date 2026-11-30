@@ -377,6 +377,19 @@ class EvidenceTests(Base):
         db.session.refresh(assessment)
         self.assertEqual(assessment.data_classification, 'confidential')
 
+    def test_run_button_is_enabled_for_an_older_draft_without_a_classification(self):
+        assessment = self.assessment()
+        self.legacy(assessment)
+        client = self.client_for(self.owner)
+        html = client.get(f'/assessments/{assessment.id}/step/6').get_data(as_text=True)
+        self.assertIn('เริ่มประเมิน', html)
+        self.assertNotRegex(html, r'<button class="btn btn-primary"\s+disabled[^>]*><i class="bi bi-play-fill')
+        with patch('services.domain_orchestrator.local_model_enabled', return_value=False):
+            self.assertEqual(client.post(f'/assessments/{assessment.id}/run').status_code, 302)
+        db.session.refresh(assessment)
+        self.assertEqual(assessment.data_classification, 'confidential')  # the run itself settled it
+        self.assertTrue(DomainFinding.query.filter_by(assessment_id=assessment.id).first())
+
     def test_stored_open_is_raised_when_the_data_needs_the_internal_model(self):
         profile = {'org_type': 'GEN.ORG.PRIVATE', 'use_case': 'GEN.UC.ASSISTANT', 'data_categories': ['GEN.DATA.PERSONAL'], 'decision_impact': 'assistive', 'flags': {}}
         assessment = self.assessment('general', profile)

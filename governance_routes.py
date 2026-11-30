@@ -13,6 +13,8 @@ from extensions import db
 from models import (ApplicabilityDecision, AuditLog, CommitteeAssignment, DocumentCheck, DocumentFile, DomainAssessment, DomainControl,
                     DomainFinding, EvidenceMapping, EvidenceRequirement, RegulatoryReference, Standard, SubmissionRevision, TaxonomyNode, Template, User)
 from services.applicability import IMPACT_ORDER, category_sensitivity, derive_classification
+from services.classification import (derived_classification as _derived_classification, effective_classification as _effective_classification,
+                                     ensure_classification, has_confidential_source as _has_confidential_source, set_classification as _set_classification)
 from services.domain_catalog import CORE_SUITES, covered_org_types, get_pack, layer_packs, list_groups, list_profiles, taxonomy_payload
 from services.domain_kg import build_assessment_graph, finding_trace
 from services.domain_orchestrator import (current_config, decisions_for, ensure_check, freeze, locate_requirements, mappings_by_requirement, recalculate,
@@ -391,46 +393,11 @@ def _step_context(assessment, number):
     return context
 
 
-def _derived_classification(assessment, pack, profile):
-    """The classification the Step 2 data categories call for, or None. Reads only; confidential source files force confidential."""
-    derived = derive_classification((pack or {}).get('data_categories', []), (profile or {}).get('data_categories'))
-    if derived == 'open' and _has_confidential_source(assessment):
-        return 'confidential'
-    return derived
-
-
-def _effective_classification(assessment, pack, profile):
-    """What a run will use. Reads only, so a page view never changes data.
-
-    Open is never assumed: it exists only when the owner confirmed it in Step 2. A stored open is raised to confidential when the
-    data categories need the internal model (never lowered), and a missing value falls back to confidential."""
-    stored = assessment.data_classification
-    if stored == 'open':
-        return 'confidential' if _derived_classification(assessment, pack, profile) == 'confidential' else 'open'
-    return stored if stored == 'confidential' else 'confidential'
-
-
-def _set_classification(assessment, value, source):
-    """The single place that writes the classification. Audited, and kept equal on the linked DocumentCheck."""
-    previous = assessment.data_classification
-    assessment.data_classification = value
-    if assessment.check_id:
-        check = db.session.get(DocumentCheck, assessment.check_id)
-        if check is not None:
-            check.data_classification = value
-    if previous != value:
-        audit('domain_assessment_classification', 'domain_assessment', assessment.id, f'{previous or "-"} -> {value} ({source})')
-
-
 def _ensure_classification(assessment, commit=True):
-    """Owner actions only (upload, reuse, run, freeze): settle a missing or too-weak classification before documents are used.
-
-    Legacy drafts without a value, or whose stored open no longer matches the data categories, end up confidential."""
-    target = _effective_classification(assessment, get_pack(db.session, assessment.domain_slug, include_inactive=True), json_loads(assessment.profile_json, default={}))
-    if target != assessment.data_classification:
-        _set_classification(assessment, target, 'default_confidential' if not assessment.data_classification else 'raised_to_match_data_categories')
-        if commit:
-            db.session.commit()
+    """Owner actions (upload, reuse, run, freeze): settle a missing or too-weak classification before documents are used."""
+    changed = ensure_classification(assessment)
+    if changed and commit:
+        db.session.commit()
     return assessment.data_classification
 
 
@@ -715,19 +682,6 @@ def set_classification(assessment_id):
     return redirect(url_for('gov.step', assessment_id=assessment.id, number=5))
 
 
-def _has_confidential_source(assessment):
-    if not assessment.check_id:
-        return False
-    for row in DocumentFile.query.filter_by(check_id=assessment.check_id).all():
-        if not row.content_hash:
-            continue
-        for other in DocumentFile.query.filter_by(content_hash=row.content_hash).all():
-            source = db.session.get(DocumentCheck, other.check_id)
-            if source and source.id != assessment.check_id and source.user_id == assessment.user_id and source.data_classification == 'confidential':
-                return True
-    return False
-
-
 def _protection_labels(form, required):
     """Read the three document-protection facts. Unsupported classes are refused before the file is stored."""
     disclosure = form.get('disclosure_class', '').strip()
@@ -751,7 +705,7 @@ def upload_evidence(assessment_id):
     if not assessment.config_snapshot_json:
         return redirect(url_for('gov.step', assessment_id=assessment.id, number=3))
     _ensure_classification(assessment)
-    files =[f for f in request.files.getlist('pdf_files') if f and f.filename]
+    files = [f for f in request.files.getlist('pdf_files') if f and f.filename]
     if not files:
         flash('กรุณาเลือกไฟล์ PDF', 'warning')
         return redirect(target)
@@ -802,7 +756,7 @@ def reuse_evidence(assessment_id):
     owner_or_403(assessment)
     target = url_for('gov.step', assessment_id=assessment.id, number=5)
     _ensure_classification(assessment)
-    source =db.session.get(DocumentFile, request.form.get('file_id', type=int) or 0)
+    source = db.session.get(DocumentFile, request.form.get('file_id', type=int) or 0)
     if source is None:
         abort(404)
     source_check = db.session.get(DocumentCheck, source.check_id)
