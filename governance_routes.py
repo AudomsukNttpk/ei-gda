@@ -341,7 +341,9 @@ def _step_context(assessment, number):
     if number in (3, 5, 6):
         context['config'] = current_config(assessment)
     if number in (5, 6):
-        _ensure_classification(assessment, pack, profile)
+        # Read-only on purpose: any role that may view this page must not change the assessment by opening it.
+        context['classification'] = _effective_classification(assessment, pack, profile)
+        context['classification_changes'] = context['classification'] != assessment.data_classification
     if number == 3:
         # Where each Test Suite comes from: the laws and standards behind its controls, in first-seen order.
         config = context['config']
@@ -389,22 +391,47 @@ def _step_context(assessment, number):
     return context
 
 
-def _ensure_classification(assessment, pack, profile):
-    """Fill data_classification from Step 2 data categories if missing (e.g. legacy drafts)."""
-    if assessment.data_classification:
-        return assessment.data_classification
+def _derived_classification(assessment, pack, profile):
+    """The classification the Step 2 data categories call for, or None. Reads only; confidential source files force confidential."""
     derived = derive_classification((pack or {}).get('data_categories', []), (profile or {}).get('data_categories'))
-    if not derived:
-        return None
     if derived == 'open' and _has_confidential_source(assessment):
-        derived = 'confidential'
-    assessment.data_classification = derived
+        return 'confidential'
+    return derived
+
+
+def _effective_classification(assessment, pack, profile):
+    """What a run will use. Reads only, so a page view never changes data.
+
+    Open is never assumed: it exists only when the owner confirmed it in Step 2. A stored open is raised to confidential when the
+    data categories need the internal model (never lowered), and a missing value falls back to confidential."""
+    stored = assessment.data_classification
+    if stored == 'open':
+        return 'confidential' if _derived_classification(assessment, pack, profile) == 'confidential' else 'open'
+    return stored if stored == 'confidential' else 'confidential'
+
+
+def _set_classification(assessment, value, source):
+    """The single place that writes the classification. Audited, and kept equal on the linked DocumentCheck."""
+    previous = assessment.data_classification
+    assessment.data_classification = value
     if assessment.check_id:
         check = db.session.get(DocumentCheck, assessment.check_id)
         if check is not None:
-            check.data_classification = derived
-    db.session.commit()
-    return derived
+            check.data_classification = value
+    if previous != value:
+        audit('domain_assessment_classification', 'domain_assessment', assessment.id, f'{previous or "-"} -> {value} ({source})')
+
+
+def _ensure_classification(assessment, commit=True):
+    """Owner actions only (upload, reuse, run, freeze): settle a missing or too-weak classification before documents are used.
+
+    Legacy drafts without a value, or whose stored open no longer matches the data categories, end up confidential."""
+    target = _effective_classification(assessment, get_pack(db.session, assessment.domain_slug, include_inactive=True), json_loads(assessment.profile_json, default={}))
+    if target != assessment.data_classification:
+        _set_classification(assessment, target, 'default_confidential' if not assessment.data_classification else 'raised_to_match_data_categories')
+        if commit:
+            db.session.commit()
+    return assessment.data_classification
 
 
 @bp.route('/assessments/<int:assessment_id>')
@@ -497,19 +524,15 @@ def save_step2(assessment_id):
                    purpose=request.form.get('purpose', '').strip()[:2000], ai_users=request.form.get('ai_users', '').strip()[:1000], affected_persons=request.form.get('affected_persons', '').strip()[:1000],
                    data_categories=[c for c in categories if c in valid_cats], decision_impact=impact if impact in IMPACT_ORDER else None, lifecycle_stage=request.form.get('lifecycle_stage', '')[:60], flags=flags)
     assessment.profile_json = json_dumps(profile)
+    derived = _derived_classification(assessment, pack, profile)
+    if not errors and derived == 'open' and request.form.get('ack_external') != '1':
+        errors.append('เลือกเฉพาะข้อมูลระดับ public เอกสารหลักฐานจะถูกส่งให้ Google Gemini นอกองค์กร กรุณาติ๊กรับทราบ')
     if errors:
         db.session.commit()
         flash(' · '.join(errors), 'warning')
         return redirect(url_for('gov.step', assessment_id=assessment.id, number=2))
-    derived = derive_classification(pack.get('data_categories', []), profile.get('data_categories'))
     if derived:
-        if derived == 'open' and _has_confidential_source(assessment):
-            derived = 'confidential'
-        assessment.data_classification = derived
-        if assessment.check_id:
-            check = db.session.get(DocumentCheck, assessment.check_id)
-            if check is not None:
-                check.data_classification = derived
+        _set_classification(assessment, derived, 'step2' + (' (owner confirmed external)' if derived == 'open' else ''))
     assessment.current_step = max(assessment.current_step or 1, 3)
     db.session.commit()
     return redirect(url_for('gov.step', assessment_id=assessment.id, number=3))
@@ -594,6 +617,7 @@ def assessment_freeze(assessment_id):
     except ValueError as exc:
         flash(str(exc), 'danger')
         return redirect(url_for('gov.step', assessment_id=assessment.id, number=3))
+    _ensure_classification(assessment, commit=False)
     audit('domain_assessment_freeze', 'domain_assessment', assessment.id, f'hash={assessment.snapshot_hash}')
     db.session.commit()
     flash('ยืนยันขอบเขตแล้ว ระบบล็อกเกณฑ์ไว้สำหรับ Assessment นี้', 'success')
@@ -726,11 +750,8 @@ def upload_evidence(assessment_id):
     target = url_for('gov.step', assessment_id=assessment.id, number=5)
     if not assessment.config_snapshot_json:
         return redirect(url_for('gov.step', assessment_id=assessment.id, number=3))
-    _ensure_classification(assessment, get_pack(db.session, assessment.domain_slug, include_inactive=True), json_loads(assessment.profile_json, default={}))
-    if not assessment.data_classification:
-        flash('กรุณาเลือกระดับเอกสารก่อนอัปโหลด', 'warning')
-        return redirect(target)
-    files = [f for f in request.files.getlist('pdf_files') if f and f.filename]
+    _ensure_classification(assessment)
+    files =[f for f in request.files.getlist('pdf_files') if f and f.filename]
     if not files:
         flash('กรุณาเลือกไฟล์ PDF', 'warning')
         return redirect(target)
@@ -780,11 +801,8 @@ def reuse_evidence(assessment_id):
     assessment = get_assessment_or_403(assessment_id)
     owner_or_403(assessment)
     target = url_for('gov.step', assessment_id=assessment.id, number=5)
-    _ensure_classification(assessment, get_pack(db.session, assessment.domain_slug, include_inactive=True), json_loads(assessment.profile_json, default={}))
-    if not assessment.data_classification:
-        flash('กรุณาเลือกระดับเอกสารก่อน', 'warning')
-        return redirect(target)
-    source = db.session.get(DocumentFile, request.form.get('file_id', type=int) or 0)
+    _ensure_classification(assessment)
+    source =db.session.get(DocumentFile, request.form.get('file_id', type=int) or 0)
     if source is None:
         abort(404)
     source_check = db.session.get(DocumentCheck, source.check_id)
@@ -926,9 +944,9 @@ def evidence_library():
 def run(assessment_id):
     assessment = get_assessment_or_403(assessment_id)
     owner_or_403(assessment)
-    _ensure_classification(assessment, get_pack(db.session, assessment.domain_slug, include_inactive=True), json_loads(assessment.profile_json, default={}))
-    if not assessment.config_snapshot_json or not assessment.data_classification:
-        flash('กรุณายืนยันขอบเขตและเลือกระดับเอกสารก่อน', 'warning')
+    _ensure_classification(assessment)
+    if not assessment.config_snapshot_json:
+        flash('กรุณายืนยันขอบเขตก่อน', 'warning')
         return redirect(url_for('gov.step', assessment_id=assessment.id, number=5))
     try:
         run_assessment(assessment, include_core=request.form.get('include_core') == '1')

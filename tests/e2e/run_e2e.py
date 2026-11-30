@@ -3,6 +3,7 @@
 Usage: python tests/e2e/run_e2e.py <base_url> <screenshot_dir>
 """
 import io
+import re
 import sys
 from pathlib import Path
 
@@ -98,6 +99,7 @@ def main():
         page.fill('#purpose', 'ช่วยเจ้าหน้าที่จัดลำดับความเร่งด่วน')
         page.locator('input[name=data_categories][value="HLT.DATA.HEALTH"]').check()
         page.locator('input[name=decision_impact][value=assistive]').check()
+        check('step 2 says where each data level goes', page.get_by_text('ใช้โมเดลภายในเท่านั้น').count() >= 1 and page.get_by_text('ส่งให้ Google Gemini').count() >= 1)
         page.screenshot(path=SHOTS / '05_step2.png', full_page=True)
         page.get_by_role('button', name='บันทึกและไปต่อ').click()
         page.wait_for_url('**/step/3')
@@ -119,6 +121,8 @@ def main():
         page.get_by_role('button', name='ยืนยันขอบเขตและไปแนบหลักฐาน').click()
         page.wait_for_url('**/step/5')
         check('classification form hidden on step 5', page.locator('input[name=data_classification]').count() == 0)
+        run_page = page.request.get(assessment_url + '/step/6').text()  # the rule, not the form: health data must be confidential
+        check('sensitive data is confidential on the run page', re.search(r'ระดับเอกสาร</div><div class="v"[^>]*>\s*confidential\s*<', run_page) is not None)
         page.set_input_files('#pdf_files', str(fake))
         page.get_by_role('button', name='อัปโหลด').click()
         page.wait_for_load_state()

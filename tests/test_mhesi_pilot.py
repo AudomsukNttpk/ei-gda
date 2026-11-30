@@ -406,8 +406,24 @@ class ModelGate(PilotBase):
         self.assertNotIn('Draft AI', blocked.detail)
         self.assertIn('ไม่ส่งเอกสารให้โมเดล', self.assessment(a.id).run_note)
 
+    def test_applicant_data_goes_to_the_internal_model_never_gemini(self):
+        a = self.assessment(self.case_b)  # case B uses applicant data (personal), so the seeded classification is confidential
+        self.assertEqual(a.data_classification, 'confidential')
+        staff = self.client('buu.staff')
+        with patch('services.domain_orchestrator.gemini_enabled', return_value=True), patch('services.domain_orchestrator.local_model_enabled', return_value=True), \
+                patch('services.domain_orchestrator.score_with_gemini') as gemini, \
+                patch('services.domain_orchestrator.score_with_local_model', return_value={'used': True, 'items': []}) as local:
+            staff.post(f'/assessments/{a.id}/run')
+            gemini.assert_not_called()
+            local.assert_called_once()
+
     def test_allowed_public_document_still_reaches_the_configured_provider_only(self):
+        from utils import json_dumps, json_loads
         a = self.assessment(self.case_b)
+        # This test is about a public document: give the case public data, the only data that may be open.
+        a.profile_json = json_dumps({**json_loads(a.profile_json, default={}), 'data_categories': ['HED.DATA.PUBLISHED']})
+        a.data_classification = 'open'
+        self.db.session.commit()
         staff = self.client('buu.staff')
         with patch('services.domain_orchestrator.gemini_enabled', return_value=True), patch('services.domain_orchestrator.local_model_enabled', return_value=True), \
                 patch('services.domain_orchestrator.score_with_gemini', return_value={'used': True, 'items': []}) as gemini, \
