@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import re
 import shutil
 import tempfile
 import unittest
@@ -276,17 +277,160 @@ class EvidenceTests(Base):
         self.assertIn('id="evTabs"', html)
         self.assertIn('data-start="missing"', html)
         self.assertLess(html.index('data-ev="missing"'), html.index('data-ev="found"'))  # missing requirements are listed first
-        self.assertIn('ระดับเอกสาร', html)
-        self.assertIn('class="acc ev-class"', html)  # already classified, so the form is folded away
+        self.assertNotIn('ระดับเอกสาร', html)
+        self.assertNotIn('class="acc ev-class"', html)
+        self.assertNotIn('บันทึกระดับเอกสาร', html)
         self.assertNotIn('aria-disabled="true"', html)
 
-    def test_evidence_page_asks_for_classification_before_moving_on(self):
-        assessment = self.assessment(classification=None)
-        html = self.client_for(self.owner).get(f'/assessments/{assessment.id}/step/5').get_data(as_text=True)
-        self.assertIn('เลือกระดับเอกสารก่อนไปต่อ', html)
-        self.assertIn('aria-disabled="true"', html)
-        self.assertNotIn('class="acc ev-class"', html)  # the classification form stays open until it is chosen
-        self.assertLess(html.index('บันทึกระดับเอกสาร'), html.index('id="pdf_files"'))  # and comes before the upload box
+    CARD = re.compile(r'<div class="k">ระดับเอกสาร</div><div class="v"[^>]*>\s*(\w+)\s*</div>')
+
+    def card(self, client, assessment):
+        """The classification shown on the run page, read from the card itself (the word 'open' also appears in every sidebar icon)."""
+        match = self.CARD.search(client.get(f'/assessments/{assessment.id}/step/6').get_data(as_text=True))
+        self.assertIsNotNone(match, 'classification card not found on the run page')
+        return match.group(1)
+
+    def legacy(self, assessment, classification=None):
+        """Put a frozen assessment in the state an older draft has: the classification stored directly, as it was before this rule."""
+        assessment.data_classification = classification
+        if assessment.check_id:
+            DocumentCheck.query.get(assessment.check_id).data_classification = classification or 'confidential'
+        db.session.commit()
+
+    def audit_rows(self, assessment):
+        return AuditLog.query.filter_by(action='domain_assessment_classification', target_id=str(assessment.id)).all()
+
+    def test_opening_pages_never_changes_the_assessment(self):
+        assessment = self.assessment()
+        self.legacy(assessment)
+        before = AuditLog.query.count()
+        for who in (self.owner, self.admin):
+            client = self.client_for(who)
+            for number in (5, 6):
+                self.assertEqual(client.get(f'/assessments/{assessment.id}/step/{number}').status_code, 200)
+        db.session.refresh(assessment)
+        self.assertIsNone(assessment.data_classification)  # a page view writes nothing
+        self.assertEqual(AuditLog.query.count(), before)
+        self.assertEqual(self.card(self.client_for(self.admin), assessment), 'confidential')  # but it shows what a run would use
+        self.assertIn('id="pdf_files"', self.client_for(self.owner).get(f'/assessments/{assessment.id}/step/5').get_data(as_text=True))
+
+    def test_step2_public_only_needs_confirmation_before_it_becomes_open(self):
+        client = self.client_for(self.owner)
+        client.post('/assessments/new', data={'name': 'Ack', 'organization_name': 'Org', 'domain_slug': 'general', 'org_type': 'GEN.ORG.PUBLIC'})
+        assessment = DomainAssessment.query.order_by(DomainAssessment.id.desc()).first()
+        form = {'use_case': 'GEN.UC.ASSISTANT', 'functional_area': 'GEN.FA.OPS', 'data_categories': ['GEN.DATA.PUBLIC'], 'decision_impact': 'assistive'}
+        page = client.get(f'/assessments/{assessment.id}/step/2').get_data(as_text=True)
+        self.assertIn('ส่งให้ Google Gemini', page)  # the destination is shown next to the level
+        self.assertIn('id="ack_external"', page)
+        response = client.post(f'/assessments/{assessment.id}/step/2', data=form)  # no confirmation
+        self.assertTrue(response.location.endswith('/step/2'))
+        db.session.refresh(assessment)
+        self.assertIsNone(assessment.data_classification)
+        self.assertLess(assessment.current_step or 1, 3)
+        response = client.post(f'/assessments/{assessment.id}/step/2', data={**form, 'ack_external': '1'})
+        self.assertTrue(response.location.endswith('/step/3'))
+        db.session.refresh(assessment)
+        self.assertEqual(assessment.data_classification, 'open')
+        self.assertIn('open', self.audit_rows(assessment)[-1].detail)
+
+    def test_step2_classification_follows_the_data_categories(self):
+        client = self.client_for(self.owner)
+        cases = [
+            (['GEN.DATA.PUBLIC'], 'open'),
+            (['GEN.DATA.INTERNAL'], 'confidential'),
+            (['GEN.DATA.PERSONAL'], 'confidential'),
+            (['GEN.DATA.SENSITIVE'], 'confidential'),
+            (['GEN.DATA.PUBLIC', 'GEN.DATA.INTERNAL'], 'confidential'),
+        ]
+        for categories, expected in cases:
+            client.post('/assessments/new', data={'name': f'Auto {expected}', 'organization_name': 'Org', 'domain_slug': 'general', 'org_type': 'GEN.ORG.PUBLIC'})
+            assessment = DomainAssessment.query.order_by(DomainAssessment.id.desc()).first()
+            client.post(f'/assessments/{assessment.id}/step/2', data={
+                'use_case': 'GEN.UC.ASSISTANT', 'functional_area': 'GEN.FA.OPS',
+                'data_categories': categories, 'decision_impact': 'assistive', 'ack_external': '1',
+            })
+            db.session.refresh(assessment)
+            self.assertEqual(assessment.data_classification, expected, categories)
+            self.assertEqual(len(self.audit_rows(assessment)), 1, categories)  # every automatic decision leaves an audit row
+            client.post(f'/assessments/{assessment.id}/freeze')
+            self.assertEqual(self.card(client, assessment), expected, categories)
+
+    def test_missing_classification_is_settled_as_confidential_by_owner_actions(self):
+        for categories in (['HLT.DATA.HEALTH'], ['GEN.DATA.PUBLIC']):  # open is never assumed, even for public data
+            profile = {'org_type': 'GEN.ORG.PUBLIC', 'use_case': 'GEN.UC.ASSISTANT', 'data_categories': categories, 'decision_impact': 'assistive', 'flags': {}}
+            assessment = self.assessment('general', profile)
+            self.legacy(assessment)
+            self.upload(self.client_for(self.owner), assessment, 'AI policy')
+            db.session.refresh(assessment)
+            self.assertEqual(assessment.data_classification, 'confidential', categories)
+            self.assertIn('default_confidential', self.audit_rows(assessment)[-1].detail)
+            self.assertEqual(DocumentCheck.query.get(assessment.check_id).data_classification, 'confidential')
+
+    def test_unknown_data_categories_do_not_leave_the_owner_stuck(self):
+        profile = {'org_type': 'GEN.ORG.PUBLIC', 'use_case': 'GEN.UC.ASSISTANT', 'data_categories': ['NO.SUCH.CATEGORY'], 'decision_impact': 'assistive', 'flags': {}}
+        assessment = self.assessment('general', profile)
+        self.legacy(assessment)
+        client = self.client_for(self.owner)
+        response = self.upload(client, assessment, 'AI policy')
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(DocumentFile.query.filter_by(check_id=assessment.check_id).count(), 1)
+        db.session.refresh(assessment)
+        self.assertEqual(assessment.data_classification, 'confidential')
+
+    def test_run_button_is_enabled_for_an_older_draft_without_a_classification(self):
+        assessment = self.assessment()
+        self.legacy(assessment)
+        client = self.client_for(self.owner)
+        html = client.get(f'/assessments/{assessment.id}/step/6').get_data(as_text=True)
+        self.assertIn('เริ่มประเมิน', html)
+        self.assertNotRegex(html, r'<button class="btn btn-primary"\s+disabled[^>]*><i class="bi bi-play-fill')
+        with patch('services.domain_orchestrator.local_model_enabled', return_value=False):
+            self.assertEqual(client.post(f'/assessments/{assessment.id}/run').status_code, 302)
+        db.session.refresh(assessment)
+        self.assertEqual(assessment.data_classification, 'confidential')  # the run itself settled it
+        self.assertTrue(DomainFinding.query.filter_by(assessment_id=assessment.id).first())
+
+    def test_stored_open_is_raised_when_the_data_needs_the_internal_model(self):
+        profile = {'org_type': 'GEN.ORG.PRIVATE', 'use_case': 'GEN.UC.ASSISTANT', 'data_categories': ['GEN.DATA.PERSONAL'], 'decision_impact': 'assistive', 'flags': {}}
+        assessment = self.assessment('general', profile)
+        self.legacy(assessment, 'open')  # an older assessment saved as open before the rule existed
+        client = self.client_for(self.owner)
+        self.upload(client, assessment, 'AI policy governance and risk assessment')
+        db.session.refresh(assessment)
+        self.assertEqual(assessment.data_classification, 'confidential')
+        self.assertIn('raised_to_match_data_categories', self.audit_rows(assessment)[-1].detail)
+        with patch('services.domain_orchestrator.local_model_enabled', return_value=True), patch('services.domain_orchestrator.gemini_enabled', return_value=True), \
+                patch('services.domain_orchestrator.score_with_local_model', return_value={'used': False, 'error': 'down', 'items': []}) as local, \
+                patch('services.domain_orchestrator.score_with_gemini') as gemini:
+            client.post(f'/assessments/{assessment.id}/run')
+        local.assert_called_once()
+        gemini.assert_not_called()  # personal data never reaches Gemini
+
+    def test_run_page_shows_the_change_without_making_it(self):
+        profile = {'org_type': 'GEN.ORG.PRIVATE', 'use_case': 'GEN.UC.ASSISTANT', 'data_categories': ['GEN.DATA.PERSONAL'], 'decision_impact': 'assistive', 'flags': {}}
+        assessment = self.assessment('general', profile)
+        self.legacy(assessment, 'open')
+        html = self.client_for(self.owner).get(f'/assessments/{assessment.id}/step/6').get_data(as_text=True)
+        self.assertEqual(self.CARD.search(html).group(1), 'confidential')
+        self.assertIn('จะถูกตั้งเป็น confidential', html)
+        db.session.refresh(assessment)
+        self.assertEqual(assessment.data_classification, 'open')
+
+    def test_data_categories_decide_which_model_receives_the_document(self):
+        client = self.client_for(self.owner)
+        for categories, goes_to_gemini in ((['GEN.DATA.PUBLIC'], True), (['GEN.DATA.PERSONAL'], False)):
+            client.post('/assessments/new', data={'name': 'Route', 'organization_name': 'Org', 'domain_slug': 'general', 'org_type': 'GEN.ORG.PRIVATE'})
+            assessment = DomainAssessment.query.order_by(DomainAssessment.id.desc()).first()
+            client.post(f'/assessments/{assessment.id}/step/2', data={'use_case': 'GEN.UC.ASSISTANT', 'functional_area': 'GEN.FA.OPS',
+                                                                       'data_categories': categories, 'decision_impact': 'assistive', 'ack_external': '1'})
+            client.post(f'/assessments/{assessment.id}/freeze')
+            self.upload(client, assessment, 'AI policy governance and risk assessment')
+            with patch('services.domain_orchestrator.gemini_enabled', return_value=True), patch('services.domain_orchestrator.local_model_enabled', return_value=True), \
+                    patch('services.domain_orchestrator.score_with_gemini', return_value={'used': False, 'error': 'stub', 'items': []}) as gemini, \
+                    patch('services.domain_orchestrator.score_with_local_model', return_value={'used': False, 'error': 'stub', 'items': []}) as local:
+                client.post(f'/assessments/{assessment.id}/run')
+            (gemini if goes_to_gemini else local).assert_called_once()
+            (local if goes_to_gemini else gemini).assert_not_called()
 
     def test_evidence_library_page_lists_files_and_keeps_the_search(self):
         assessment = self.assessment()
@@ -417,7 +561,7 @@ class EvidenceTests(Base):
         source = self.assessment()
         client = self.client_for(self.owner)
         self.upload(client, source, 'triage guideline')
-        profile = {'org_type': 'GEN.ORG.PRIVATE', 'data_categories': ['GEN.DATA.INTERNAL'], 'decision_impact': 'assistive', 'flags': {}}
+        profile = {'org_type': 'GEN.ORG.PRIVATE', 'data_categories': ['GEN.DATA.PUBLIC'], 'decision_impact': 'assistive', 'flags': {}}
         target = self.assessment('general', profile, classification='open')
         file_row = DocumentFile.query.filter_by(check_id=source.check_id).first()
         client.post(f'/assessments/{target.id}/evidence/reuse', data={'file_id': file_row.id})
@@ -501,7 +645,7 @@ class OrchestrationTests(Base):
         self.assertIn('rubric levels 0 to 3', local.call_args.kwargs['instruction'])
 
     def test_open_routes_to_gemini_and_never_falls_back(self):
-        profile = {'org_type': 'GEN.ORG.PRIVATE', 'use_case': 'GEN.UC.ASSISTANT', 'data_categories': ['GEN.DATA.INTERNAL'], 'decision_impact': 'assistive', 'flags': {}}
+        profile = {'org_type': 'GEN.ORG.PRIVATE', 'use_case': 'GEN.UC.ASSISTANT', 'data_categories': ['GEN.DATA.PUBLIC'], 'decision_impact': 'assistive', 'flags': {}}
         assessment = self.assessment('general', profile, classification='open')
         client = self.client_for(self.owner)
         self.upload(client, assessment, 'AI policy governance and risk assessment')
@@ -625,6 +769,7 @@ class WizardAndUiTests(Base):
         client.post(f'/assessments/{assessment.id}/step/2', data={'use_case': 'EMS.UC1', 'functional_area': 'EMS.STAGE.3', 'data_categories': ['HLT.DATA.HEALTH'], 'decision_impact': 'assistive', 'flag_is_public_agency': 'yes'})
         db.session.refresh(assessment)
         self.assertEqual(assessment.current_step, 3)
+        self.assertEqual(assessment.data_classification, 'confidential')
         self.assertIn('EMS UC1', client.get(f'/assessments/{assessment.id}/step/2').get_data(as_text=True))
         # laws/standards and Test Suites are one page: each suite shows where it comes from
         page = client.get(f'/assessments/{assessment.id}/step/3').get_data(as_text=True)
@@ -635,7 +780,6 @@ class WizardAndUiTests(Base):
         self.assertTrue(client.get(f'/assessments/{assessment.id}/step/4').location.endswith(f'/assessments/{assessment.id}/step/3'))  # old address still works
         client.post(f'/assessments/{assessment.id}/freeze')
         self.assertEqual(client.get(f'/assessments/{assessment.id}/step/5').status_code, 200)
-        client.post(f'/assessments/{assessment.id}/classification', data={'data_classification': 'confidential', 'acknowledged': 'confidential'})
         self.assertEqual(client.get(f'/assessments/{assessment.id}/step/6').status_code, 200)
         with patch('services.domain_orchestrator.local_model_enabled', return_value=False):
             client.post(f'/assessments/{assessment.id}/run')
@@ -673,7 +817,7 @@ class WizardAndUiTests(Base):
     def test_portal_counts_come_from_database(self):
         client = self.client_for(self.owner)
         page = client.get('/overview').get_data(as_text=True)
-        self.assertIn('EI-GDA Governance Intelligence Platform', page)
+        self.assertIn('EI-DA Governance Intelligence Platform', page)
         self.assertNotIn('domain-card', page)  # the Domain cards live on /domains, not on the overview
         self.assertNotIn('Domain Explorer', page)
         self.assertRegex(page, r'class="ov-n">0</span><span class="ov-l">ฉบับร่าง')

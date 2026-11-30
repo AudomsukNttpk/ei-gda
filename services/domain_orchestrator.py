@@ -10,6 +10,7 @@ from services.applicability import build_context, resolve_control, resolve_criti
 from services.domain_catalog import CORE_SUITES, get_pack
 from services.domain_rubric import (NOT_APPLICABLE, REVIEWED, SCORING_VERSION, compliance_status, score_finding, summarize)
 from services import model_gate
+from services.classification import ensure_classification
 from services.gemini_service import gemini_enabled, score_with_gemini
 from services.kg_service import build_knowledge_graph, retrieve_relevant_items
 from services.local_model_service import local_model_enabled, score_with_local_model
@@ -190,6 +191,8 @@ def ensure_check(assessment, config=None):
         db.session.add(check)
         db.session.flush()
         assessment.check_id = check.id
+    if assessment.data_classification:
+        check.data_classification = assessment.data_classification
     check.organization_id = assessment.organization_id
     profile = config.get('profile') or {}
     check.domain_subdomain = (config.get('labels') or {}).get(profile.get('org_type'))
@@ -301,6 +304,7 @@ def run_assessment(assessment, include_core=False):
     """Execute the frozen configuration against the attached evidence."""
     if not assessment.config_snapshot_json:
         raise ValueError('ต้องยืนยันขอบเขตการประเมินก่อน')
+    ensure_classification(assessment)  # every caller (run, submit, resubmit) must pass the same rule before a model can be chosen
     config = json_loads(assessment.config_snapshot_json)
     check = ensure_check(assessment, config)
     check.data_classification = assessment.data_classification

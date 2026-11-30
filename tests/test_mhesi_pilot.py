@@ -406,8 +406,49 @@ class ModelGate(PilotBase):
         self.assertNotIn('Draft AI', blocked.detail)
         self.assertIn('ไม่ส่งเอกสารให้โมเดล', self.assessment(a.id).run_note)
 
-    def test_allowed_public_document_still_reaches_the_configured_provider_only(self):
+    def test_applicant_data_goes_to_the_internal_model_never_gemini(self):
+        a = self.assessment(self.case_b)  # case B uses applicant data (personal), so the seeded classification is confidential
+        self.assertEqual(a.data_classification, 'confidential')
+        staff = self.client('buu.staff')
+        with patch('services.domain_orchestrator.gemini_enabled', return_value=True), patch('services.domain_orchestrator.local_model_enabled', return_value=True), \
+                patch('services.domain_orchestrator.score_with_gemini') as gemini, \
+                patch('services.domain_orchestrator.score_with_local_model', return_value={'used': True, 'items': []}) as local:
+            staff.post(f'/assessments/{a.id}/run')
+            gemini.assert_not_called()
+            local.assert_called_once()
+
+    def test_submitting_an_older_open_assessment_with_applicant_data_never_reaches_gemini(self):
         a = self.assessment(self.case_b)
+        a.data_classification = 'open'  # saved as open before the rule existed; the workflow re-scores on submit
+        self.db.session.commit()
+        with patch('services.domain_orchestrator.gemini_enabled', return_value=True), patch('services.domain_orchestrator.local_model_enabled', return_value=True), \
+                patch('services.domain_orchestrator.score_with_gemini') as gemini, \
+                patch('services.domain_orchestrator.score_with_local_model', return_value={'used': True, 'items': []}) as local:
+            self.submit_b()
+            gemini.assert_not_called()
+            local.assert_called()
+        self.assertEqual(self.assessment(self.case_b).data_classification, 'confidential')
+
+    def test_older_open_assessment_on_the_v14_run_route_also_follows_the_rule(self):
+        from models import DocumentCheck
+        a = self.assessment(self.case_b)
+        a.data_classification = 'open'  # an older assessment: both the assessment and its check say open
+        DocumentCheck.query.get(a.check_id).data_classification = 'open'
+        self.db.session.commit()
+        with patch('app.gemini_enabled', return_value=True), patch('app.local_model_enabled', return_value=True), \
+                patch('app.score_with_gemini') as gemini, patch('app.score_with_local_model', return_value={'used': False, 'error': 'stub'}) as local, \
+                patch('app.run_hybrid_compliance'), patch('app.generate_system_report'):
+            self.client('buu.staff').post(f'/check/{a.check_id}/run-compliance')
+            gemini.assert_not_called()
+            local.assert_called_once()
+
+    def test_allowed_public_document_still_reaches_the_configured_provider_only(self):
+        from utils import json_dumps, json_loads
+        a = self.assessment(self.case_b)
+        # This test is about a public document: give the case public data, the only data that may be open.
+        a.profile_json = json_dumps({**json_loads(a.profile_json, default={}), 'data_categories': ['HED.DATA.PUBLISHED']})
+        a.data_classification = 'open'
+        self.db.session.commit()
         staff = self.client('buu.staff')
         with patch('services.domain_orchestrator.gemini_enabled', return_value=True), patch('services.domain_orchestrator.local_model_enabled', return_value=True), \
                 patch('services.domain_orchestrator.score_with_gemini', return_value={'used': True, 'items': []}) as gemini, \

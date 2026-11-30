@@ -12,7 +12,9 @@ from flask import Blueprint, Response, abort, current_app, flash, jsonify, redir
 from extensions import db
 from models import (ApplicabilityDecision, AuditLog, CommitteeAssignment, DocumentCheck, DocumentFile, DomainAssessment, DomainControl,
                     DomainFinding, EvidenceMapping, EvidenceRequirement, RegulatoryReference, Standard, SubmissionRevision, TaxonomyNode, Template, User)
-from services.applicability import IMPACT_ORDER, category_sensitivity
+from services.applicability import IMPACT_ORDER, category_sensitivity, derive_classification
+from services.classification import (derived_classification as _derived_classification, effective_classification as _effective_classification,
+                                     ensure_classification, has_confidential_source as _has_confidential_source, set_classification as _set_classification)
 from services.domain_catalog import CORE_SUITES, covered_org_types, get_pack, layer_packs, list_groups, list_profiles, taxonomy_payload
 from services.domain_kg import build_assessment_graph, finding_trace
 from services.domain_orchestrator import (current_config, decisions_for, ensure_check, freeze, locate_requirements, mappings_by_requirement, recalculate,
@@ -340,6 +342,10 @@ def _step_context(assessment, number):
         context.update(impact_labels=IMPACT_LABELS, impact_order=IMPACT_ORDER, lifecycle=LIFECYCLE)
     if number in (3, 5, 6):
         context['config'] = current_config(assessment)
+    if number in (5, 6):
+        # Read-only on purpose: any role that may view this page must not change the assessment by opening it.
+        context['classification'] = _effective_classification(assessment, pack, profile)
+        context['classification_changes'] = context['classification'] != assessment.data_classification
     if number == 3:
         # Where each Test Suite comes from: the laws and standards behind its controls, in first-seen order.
         config = context['config']
@@ -385,6 +391,14 @@ def _step_context(assessment, number):
         context.update(active_controls=active, required_count=len(required), located_count=len([r for r in required if mapped.get(r)]),
                        file_count=DocumentFile.query.filter_by(check_id=assessment.check_id).count() if assessment.check_id else 0)
     return context
+
+
+def _ensure_classification(assessment, commit=True):
+    """Owner actions (upload, reuse, run, freeze): settle a missing or too-weak classification before documents are used."""
+    changed = ensure_classification(assessment)
+    if changed and commit:
+        db.session.commit()
+    return assessment.data_classification
 
 
 @bp.route('/assessments/<int:assessment_id>')
@@ -477,10 +491,15 @@ def save_step2(assessment_id):
                    purpose=request.form.get('purpose', '').strip()[:2000], ai_users=request.form.get('ai_users', '').strip()[:1000], affected_persons=request.form.get('affected_persons', '').strip()[:1000],
                    data_categories=[c for c in categories if c in valid_cats], decision_impact=impact if impact in IMPACT_ORDER else None, lifecycle_stage=request.form.get('lifecycle_stage', '')[:60], flags=flags)
     assessment.profile_json = json_dumps(profile)
+    derived = _derived_classification(assessment, pack, profile)
+    if not errors and derived == 'open' and request.form.get('ack_external') != '1':
+        errors.append('เลือกเฉพาะข้อมูลระดับ public เอกสารหลักฐานจะถูกส่งให้ Google Gemini นอกองค์กร กรุณาติ๊กรับทราบ')
     if errors:
         db.session.commit()
         flash(' · '.join(errors), 'warning')
         return redirect(url_for('gov.step', assessment_id=assessment.id, number=2))
+    if derived:
+        _set_classification(assessment, derived, 'step2' + (' (owner confirmed external)' if derived == 'open' else ''))
     assessment.current_step = max(assessment.current_step or 1, 3)
     db.session.commit()
     return redirect(url_for('gov.step', assessment_id=assessment.id, number=3))
@@ -565,6 +584,7 @@ def assessment_freeze(assessment_id):
     except ValueError as exc:
         flash(str(exc), 'danger')
         return redirect(url_for('gov.step', assessment_id=assessment.id, number=3))
+    _ensure_classification(assessment, commit=False)
     audit('domain_assessment_freeze', 'domain_assessment', assessment.id, f'hash={assessment.snapshot_hash}')
     db.session.commit()
     flash('ยืนยันขอบเขตแล้ว ระบบล็อกเกณฑ์ไว้สำหรับ Assessment นี้', 'success')
@@ -645,11 +665,11 @@ def set_classification(assessment_id):
     value = request.form.get('data_classification', '')
     config = current_config(assessment)
     pack = get_pack(db.session, assessment.domain_slug, include_inactive=True)
-    sensitive = category_sensitivity(pack.get('data_categories', []), (config.get('profile') or {}).get('data_categories')) == 'sensitive'
+    derived = derive_classification(pack.get('data_categories', []), (config.get('profile') or {}).get('data_categories'))
     if value not in ('open', 'confidential') or request.form.get('acknowledged') != value:
         flash('กรุณาเลือกระดับเอกสารและกดรับทราบ', 'warning')
-    elif value == 'open' and sensitive:
-        flash('Assessment นี้ใช้ข้อมูลอ่อนไหว จึงต้องเป็น Confidential และใช้โมเดลภายในเท่านั้น', 'danger')
+    elif value == 'open' and derived == 'confidential':
+        flash('Assessment นี้ใช้ข้อมูลภายใน ข้อมูลส่วนบุคคล หรือข้อมูลอ่อนไหว จึงต้องเป็น Confidential และใช้โมเดลภายในเท่านั้น', 'danger')
     elif value == 'open' and _has_confidential_source(assessment):
         flash('มีหลักฐานจากงานระดับ Confidential จึงเปลี่ยนเป็น Open ไม่ได้', 'danger')
     else:
@@ -660,19 +680,6 @@ def set_classification(assessment_id):
         db.session.commit()
         flash('บันทึกระดับเอกสารแล้ว', 'success')
     return redirect(url_for('gov.step', assessment_id=assessment.id, number=5))
-
-
-def _has_confidential_source(assessment):
-    if not assessment.check_id:
-        return False
-    for row in DocumentFile.query.filter_by(check_id=assessment.check_id).all():
-        if not row.content_hash:
-            continue
-        for other in DocumentFile.query.filter_by(content_hash=row.content_hash).all():
-            source = db.session.get(DocumentCheck, other.check_id)
-            if source and source.id != assessment.check_id and source.user_id == assessment.user_id and source.data_classification == 'confidential':
-                return True
-    return False
 
 
 def _protection_labels(form, required):
@@ -697,9 +704,7 @@ def upload_evidence(assessment_id):
     target = url_for('gov.step', assessment_id=assessment.id, number=5)
     if not assessment.config_snapshot_json:
         return redirect(url_for('gov.step', assessment_id=assessment.id, number=3))
-    if not assessment.data_classification:
-        flash('กรุณาเลือกระดับเอกสารก่อนอัปโหลด', 'warning')
-        return redirect(target)
+    _ensure_classification(assessment)
     files = [f for f in request.files.getlist('pdf_files') if f and f.filename]
     if not files:
         flash('กรุณาเลือกไฟล์ PDF', 'warning')
@@ -750,9 +755,7 @@ def reuse_evidence(assessment_id):
     assessment = get_assessment_or_403(assessment_id)
     owner_or_403(assessment)
     target = url_for('gov.step', assessment_id=assessment.id, number=5)
-    if not assessment.data_classification:
-        flash('กรุณาเลือกระดับเอกสารก่อน', 'warning')
-        return redirect(target)
+    _ensure_classification(assessment)
     source = db.session.get(DocumentFile, request.form.get('file_id', type=int) or 0)
     if source is None:
         abort(404)
@@ -895,8 +898,9 @@ def evidence_library():
 def run(assessment_id):
     assessment = get_assessment_or_403(assessment_id)
     owner_or_403(assessment)
-    if not assessment.config_snapshot_json or not assessment.data_classification:
-        flash('กรุณายืนยันขอบเขตและเลือกระดับเอกสารก่อน', 'warning')
+    _ensure_classification(assessment)
+    if not assessment.config_snapshot_json:
+        flash('กรุณายืนยันขอบเขตก่อน', 'warning')
         return redirect(url_for('gov.step', assessment_id=assessment.id, number=5))
     try:
         run_assessment(assessment, include_core=request.form.get('include_core') == '1')
