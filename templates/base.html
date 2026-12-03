@@ -59,6 +59,7 @@
       <a href="{{ url_for('gov.overview') }}" class="{{ 'active' if ep == 'gov.overview' }}"><i class="bi bi-house"></i><span>ภาพรวม</span></a>
       <a href="{{ url_for('gov.domains') }}" class="{{ 'active' if ep in ('gov.domains','gov.domain_detail','gov.taxonomy') }}"><i class="bi bi-grid-3x3-gap"></i><span>Domains</span></a>
       <a href="{{ url_for('gov.assessments') }}" class="{{ 'active' if ep in ('gov.assessments','gov.assessment_new','gov.step','gov.results') }}"><i class="bi bi-clipboard2-check"></i><span>การประเมิน</span></a>
+      {% if session.get('role') in ('user','admin') %}<a href="{{ url_for('individual_test') }}" class="{{ 'active' if ep in ('individual_test','individual_test_detail') }}"><i class="bi bi-patch-check"></i><span>Individual Test</span></a>{% endif %}
       <a href="{{ url_for('gov.evidence_library') }}" class="{{ 'active' if ep == 'gov.evidence_library' }}"><i class="bi bi-folder2-open"></i><span>คลังหลักฐาน</span></a>
       <a href="{{ url_for('gov.regulations') }}" class="{{ 'active' if ep == 'gov.regulations' }}"><i class="bi bi-journal-bookmark"></i><span>กฎหมายและมาตรฐาน</span></a>
       {% if session.get('role') in ('user','admin') %}<a href="{{ url_for('test_suite_tree') }}" class="{{ 'active' if ep in ('test_suite_explorer','test_suite_tree') }}"><i class="bi bi-bezier2"></i><span>Test Suites</span></a>{% endif %}

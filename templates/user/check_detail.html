@@ -3,7 +3,9 @@
 {% block page_title %}Assessment Report{% endblock %}
 {% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='css/report.css') }}">{% endblock %}
 {% block content %}
-<div class="domain-context-banner"><div><strong>Domain: {{ (check.domain_slug or 'general') | replace('_',' ') | title }}</strong> · {{ check.domain_subdomain or 'ไม่ระบุประเภทหน่วยงาน' }}<div class="small text-secondary">{{ check.assessment_use_case or 'ยังไม่ระบุ AI Use Case' }}</div></div><a class="btn btn-outline-primary" href="{{ url_for('domain_review', check_id=check.id) }}">Domain Evidence Review</a></div>
+{% set indiv = (check.assessment_use_case or '').startswith('Individual Test: ') %}
+{% if indiv %}{% set icode = check.assessment_use_case.replace('Individual Test: ', '', 1) %}<div class="domain-context-banner"><div><strong>Individual Test</strong> · {{ icode }}<div class="small text-secondary">ตรวจเอกสารกับมาตรฐานเดียว</div></div>{% if session.get('role') in ('user','admin') %}<a class="btn btn-outline-primary" href="{{ url_for('individual_test_detail', code=icode) }}">กลับไป Individual Test</a>{% endif %}</div>
+{% else %}<div class="domain-context-banner"><div><strong>Domain: {{ (check.domain_slug or 'general') | replace('_',' ') | title }}</strong> · {{ check.domain_subdomain or 'ไม่ระบุประเภทหน่วยงาน' }}<div class="small text-secondary">{{ check.assessment_use_case or 'ยังไม่ระบุ AI Use Case' }}</div></div><a class="btn btn-outline-primary" href="{{ url_for('domain_review', check_id=check.id) }}">Domain Evidence Review</a></div>{% endif %}
 <section id="reportWorkspace" class="report-workspace" data-check-id="{{ check.id }}">
 <div class="report-heading"><div><span class="eyebrow">ASSESSMENT #{{ check.id }}</span><h1>{{ test_suite.name if test_suite else 'Assessment report' }}</h1><p>สำรวจผลประเมินและตรวจสอบหลักฐานได้ทีละรายการ</p></div></div>
 <div class="row g-3 mb-3">

@@ -1,4 +1,4 @@
-"""Additive catalog import. Never updates users, assessments or existing legacy items."""
+"""Additive catalog import. Never updates users or assessments. Legacy items stay in the table; only codes a catalog entry lists under "retires" are switched off."""
 from models import Standard, StandardItem, Template
 from services.standards_catalog import load_catalog, standard_fields
 from utils import json_dumps, json_loads
@@ -50,6 +50,9 @@ def update_catalog(session):
             item.title = payload['title']
             item.keywords_json = json_dumps(payload['keywords'])
             item.is_enabled = True
+        for code in source.get('retires', []):  # superseded by the new items; the row stays so old assessments still resolve it
+            if code in existing:
+                existing[code].is_enabled = False
     seed_suites = {s['name']: s for s in SEED_DATA['templates']}
     for name, codes in catalog['suite_mappings'].items():
         suite = session.query(Template).filter_by(name=name).first()

@@ -65,7 +65,7 @@ class CatalogTests(unittest.TestCase):
         user_before = User.query.first().password_hash
         first = update_catalog(db.session)
         db.session.commit()
-        self.assertEqual(first['new_items'], 208)
+        self.assertEqual(first['new_items'], 228)
         self.assertGreater(first['new_standards'], 0)
         for item_id, expected in before.items():
             item = db.session.get(StandardItem, item_id)
@@ -103,11 +103,57 @@ class CatalogTests(unittest.TestCase):
         graph = build_knowledge_graph(db.session, [standard.id])
         self.assertEqual(sum(n['type'] == 'item' for n in graph['nodes']), 5)
 
+    def test_iso42001_items_join_the_normal_check_flow(self):
+        update_catalog(db.session)
+        db.session.commit()
+        from services.kg_service import build_knowledge_graph, retrieve_relevant_items
+        standard = Standard.query.filter_by(code='ISO42001').one()
+        graph = build_knowledge_graph(db.session, [standard.id])
+        items = [n for n in graph['nodes'] if n['type'] == 'item']
+        new_items = [n for n in items if n['item_code'].startswith('EIGDA-ISO42001-')]
+        self.assertEqual(len(new_items), 20)
+        self.assertEqual(len(items), 20)  # the 9 older items are retired so one topic is not scored twice
+        retired = StandardItem.query.filter_by(standard_id=standard.id, is_enabled=False).all()
+        self.assertEqual(len(retired), 9)  # ...but their rows stay, so old assessments still resolve them
+        update_catalog(db.session)
+        db.session.commit()
+        self.assertEqual(StandardItem.query.filter_by(standard_id=standard.id, is_enabled=False).count(), 9)  # idempotent
+        found = retrieve_relevant_items(graph, 'Our internal audit plan and management review minutes are attached.')
+        self.assertTrue({'EIGDA-ISO42001-10', 'EIGDA-ISO42001-11'} <= {n['item_code'] for n in found})
+        # A disabled item must not be loaded.
+        row = StandardItem.query.filter_by(item_code='EIGDA-ISO42001-10').one()
+        row.is_enabled = False
+        db.session.commit()
+        graph = build_knowledge_graph(db.session, [standard.id])
+        self.assertNotIn('EIGDA-ISO42001-10', {n.get('item_code') for n in graph['nodes']})
+        # The Governance suite already lists ISO42001, so the new items reach the normal "pick suite, run check" flow.
+        suite = Template.query.filter_by(name='AI Governance & Management').one()
+        self.assertIn('ISO42001', json_loads(suite.applicable_framework_codes_json))
+
+    def test_import_script_preview_runs_on_sqlite(self):
+        # The demo server uses SQLite; the script once crashed there on a MySQL-only connect option.
+        import contextlib, io, tempfile
+        from unittest.mock import patch as mock_patch
+        import update_international_catalog as script
+        with tempfile.TemporaryDirectory() as tmp, mock_patch.multiple(
+                Config, SQLALCHEMY_DATABASE_URI=f'sqlite:///{tmp}/catalog.db', SQLALCHEMY_ENGINE_OPTIONS={}), \
+                mock_patch('sys.argv', ['update_international_catalog.py']):
+            from flask import Flask
+            seed_app = Flask('seed')
+            seed_app.config.from_object(Config)
+            db.init_app(seed_app)
+            with seed_app.app_context():
+                db.create_all()
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                script.main()
+        self.assertIn('Planned additions', out.getvalue())
+
     def test_catalog_integrity_and_seed_repeatability(self):
         catalog = load_catalog()
         codes = [s['code'] for s in catalog['standards']]
         self.assertEqual(len(codes), len(set(codes)))
-        self.assertEqual(len(item_metadata()), 208)
+        self.assertEqual(len(item_metadata()), 228)
         for standard in catalog['standards']:
             self.assertTrue(standard['reference_url'].startswith('https://www.iso.org/'))
             self.assertLessEqual(len(standard['name']), 255)

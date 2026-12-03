@@ -45,6 +45,7 @@ def merge_into_seed(seed_data):
             seed_data['standards'].append(target)
             existing[source['code']] = target
         target.update(standard_fields(source))
+        target['items'] = [i for i in target['items'] if i[0] not in source.get('retires', [])]
         by_code = {item[0]: index for index, item in enumerate(target['items'])}
         for item in source['items']:
             value = [item['item_code'], item['category'], item['title'], item['keywords']]

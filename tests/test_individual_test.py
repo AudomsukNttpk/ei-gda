@@ -1,0 +1,121 @@
+from html import unescape
+from unittest.mock import patch
+
+from extensions import db
+from models import CommitteeAssignment, DocumentCheck, Standard, StandardItem, Template
+from services.catalog_update import update_catalog
+from services.domain_catalog import CORE_SUITES
+from test_v16_domain import Base, make_pdf
+from utils import json_loads
+
+PREFIX = 'Individual Test: '
+
+
+class IndividualTestTests(Base):
+    def setUp(self):
+        super().setUp()
+        update_catalog(db.session)
+        db.session.commit()
+        self.suite = Template.query.filter_by(name='AI Governance & Management').one()
+        self.iso = Standard.query.filter_by(code='ISO42001').one()
+        self.owner_client = self.client_for(self.owner)
+
+    def post_upload(self, client, standards=None, classification='open', ack=None, files=True, **extra):
+        data = {'individual_test': '1', 'return_to': '/individual-test/ISO42001', 'test_suite_id': str(self.suite.id),
+                'standard_ids': [str(x) for x in (standards or [self.iso.id])], 'domain_slug': 'general',
+                'data_classification': classification, 'classification_acknowledged': classification if ack is None else ack, **extra}
+        if files:
+            data['pdf_files'] = (make_pdf('AI policy approved by management. Internal audit plan.'), 'doc.pdf')
+        return client.post('/upload', data=data, content_type='multipart/form-data')
+
+    def test_index_groups_standards_by_suite_and_greys_out_empty_ones(self):
+        StandardItem.query.filter(StandardItem.standard_id == Standard.query.filter_by(code='ISO42112').one().id).update({'is_enabled': False})
+        db.session.commit()
+        html = unescape(self.owner_client.get('/individual-test').get_data(as_text=True))
+        for _, name in CORE_SUITES:
+            self.assertIn(name, html)
+        self.assertIn('/individual-test/ISO42001', html)
+        self.assertIn('/individual-test/ISO38507', html)
+        self.assertNotIn('/individual-test/ISO42112', html)
+        self.assertIn('ยังไม่มีเกณฑ์', html)
+        self.assertIn('>Individual Test</span>', html)  # sidebar link
+
+    def test_detail_page_groups_cases_and_unknown_code_is_404(self):
+        html = self.owner_client.get('/individual-test/ISO42001').get_data(as_text=True)
+        self.assertIn('EIGDA-ISO42001-01', html)
+        self.assertIn('id="individualForm"', html)
+        self.assertEqual(self.owner_client.get('/individual-test/NOPE').status_code, 404)
+        admin_html = self.client_for(self.admin).get('/individual-test/ISO42001').get_data(as_text=True)
+        self.assertNotIn('id="individualForm"', admin_html)
+        self.assertEqual(self.client_for(self.committee).get('/individual-test').status_code, 403)
+
+    def test_upload_takes_exactly_one_standard_and_marks_the_check(self):
+        other = Standard.query.filter_by(code='ISO38507').one()
+        response = self.post_upload(self.owner_client, standards=[self.iso.id, other.id])
+        self.assertEqual((response.status_code, response.headers['Location']), (302, '/individual-test/ISO42001'))
+        self.assertEqual(DocumentCheck.query.filter(DocumentCheck.assessment_use_case.like(PREFIX + '%')).count(), 0)
+        response = self.post_upload(self.owner_client)
+        self.assertIn('/run-compliance', response.headers['Location'])
+        check = DocumentCheck.query.filter_by(assessment_use_case=PREFIX + 'ISO42001').one()
+        self.assertEqual(json_loads(check.selected_standard_ids_json), [self.iso.id])
+        self.assertEqual(check.template_id, self.suite.id)
+
+    def test_errors_return_to_the_individual_page_only(self):
+        self.assertEqual(self.post_upload(self.owner_client, files=False).headers['Location'], '/individual-test/ISO42001')
+        self.assertEqual(self.post_upload(self.owner_client, ack='confidential').headers['Location'], '/individual-test/ISO42001')
+        hostile = self.post_upload(self.owner_client, files=False, return_to='//evil.example/x')
+        self.assertTrue(hostile.headers['Location'].endswith('/dashboard'))
+        self.assertEqual(DocumentCheck.query.count(), 1)  # only the fixture check
+
+    def test_standard_without_cases_is_rejected(self):
+        StandardItem.query.filter_by(standard_id=self.iso.id).update({'is_enabled': False})
+        db.session.commit()
+        self.post_upload(self.owner_client)
+        self.assertEqual(DocumentCheck.query.filter(DocumentCheck.assessment_use_case.like(PREFIX + '%')).count(), 0)
+
+    def test_confidential_individual_check_never_reaches_gemini(self):
+        self.post_upload(self.owner_client, classification='confidential')
+        check = DocumentCheck.query.filter_by(assessment_use_case=PREFIX + 'ISO42001').one()
+        with patch('app.score_with_gemini', side_effect=AssertionError('sent to Gemini')) as gemini, \
+                patch('app.gemini_enabled', return_value=True), \
+                patch('app.local_model_enabled', return_value=True), \
+                patch('app.score_with_local_model', return_value={'used': True, 'items': []}) as local:
+            self.owner_client.post(f'/check/{check.id}/run-compliance')
+        gemini.assert_not_called()
+        local.assert_called_once()
+
+    def test_derived_criteria_carry_a_note(self):
+        html = unescape(self.owner_client.get('/individual-test/ISO42001').get_data(as_text=True))
+        self.assertIn('ไม่ใช่ข้อกำหนดทางการ', html)
+        self.assertNotIn('EIGDA-ISO42001-01 ', unescape(self.owner_client.get('/individual-test/ISO38507').get_data(as_text=True)))
+
+    def test_retired_legacy_criteria_are_not_listed_or_scored(self):
+        html = self.owner_client.get('/individual-test/ISO42001').get_data(as_text=True)
+        self.assertIn('20 เกณฑ์ตรวจ', html)
+        self.assertNotIn('>4.1</strong>', html)
+
+    def test_committee_sees_result_without_dead_back_button(self):
+        self.post_upload(self.owner_client)
+        check = DocumentCheck.query.filter_by(assessment_use_case=PREFIX + 'ISO42001').one()
+        db.session.add(CommitteeAssignment(check_id=check.id, committee_user_id=self.committee.id, is_active=True))
+        db.session.commit()
+        html = self.client_for(self.committee).get(f'/check/{check.id}').get_data(as_text=True)
+        self.assertIn('Individual Test', html)
+        self.assertNotIn('กลับไป Individual Test', html)
+
+    def test_dashboard_form_cannot_fake_the_individual_marker(self):
+        data = {'test_suite_id': str(self.suite.id), 'standard_ids': [str(self.iso.id)], 'domain_slug': 'general',
+                'data_classification': 'open', 'classification_acknowledged': 'open',
+                'assessment_use_case': PREFIX + 'ISO42001', 'pdf_files': (make_pdf('AI policy.'), 'doc.pdf')}
+        self.owner_client.post('/upload', data=data, content_type='multipart/form-data')
+        check = DocumentCheck.query.order_by(DocumentCheck.id.desc()).first()
+        self.assertEqual(check.assessment_use_case, '')
+
+    def test_result_page_has_back_link_instead_of_domain_review(self):
+        self.post_upload(self.owner_client)
+        check = DocumentCheck.query.filter_by(assessment_use_case=PREFIX + 'ISO42001').one()
+        html = self.owner_client.get(f'/check/{check.id}').get_data(as_text=True)
+        self.assertIn('กลับไป Individual Test', html)
+        self.assertNotIn('Domain Evidence Review', html)
+        recent = self.owner_client.get('/individual-test').get_data(as_text=True)
+        self.assertIn(f'/check/{check.id}', recent)

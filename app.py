@@ -1,7 +1,7 @@
 import os
 import re
 import secrets
-from flask import Flask, render_template, request, redirect, url_for, session, flash, send_file, jsonify
+from flask import Flask, render_template, request, redirect, url_for, session, flash, send_file, jsonify, abort
 from werkzeug.security import generate_password_hash, check_password_hash
 from sqlalchemy import text
 from config import Config, assert_safe_runtime
@@ -450,9 +450,56 @@ def create_app():
         return render_template('user/test_suite_tree.html',
                                suite_tree=build_suite_tree(expected_evidence_for_item))
 
+    # shortcut: individual tests are marked in the existing assessment_use_case column (shown as-is in the check banner); add a real column if more kinds appear
+    INDIVIDUAL_PREFIX = 'Individual Test: '
+
+    def individual_catalog():
+        """Test Suites in order, each with its enabled standards and how many enabled test cases each has."""
+        suites = Template.query.filter_by(is_enabled=True).order_by(Template.display_order, Template.name, Template.id).all()
+        mapped = {suite.id: json_loads(suite.applicable_framework_codes_json, default=[]) for suite in suites}
+        codes = {code for values in mapped.values() for code in values}
+        standards = {s.code: s for s in Standard.query.filter(Standard.is_enabled.is_(True), Standard.code.in_(codes)).all()} if codes else {}
+        counts = dict(db.session.query(StandardItem.standard_id, db.func.count(StandardItem.id)).filter(
+            StandardItem.is_enabled.is_(True), StandardItem.standard_id.in_([s.id for s in standards.values()])).group_by(StandardItem.standard_id).all()) if standards else {}
+        return [{'suite': suite, 'standards': [{'standard': standards[code], 'count': counts.get(standards[code].id, 0)}
+                                               for code in mapped[suite.id] if code in standards]} for suite in suites]
+
+    @app.route('/individual-test')
+    @login_required()
+    def individual_test():
+        if session.get('role') not in ('user', 'admin'):
+            return 'Access denied', 403
+        recent = [c for c in DocumentCheck.query.filter(DocumentCheck.user_id == session['user_id'],
+                                                        DocumentCheck.assessment_use_case.like(INDIVIDUAL_PREFIX + '%'))
+                  .order_by(DocumentCheck.created_at.desc()).limit(20).all() if ap.VIEW in ap.check_permissions(c)]
+        return render_template('user/individual_test.html', groups=individual_catalog(), recent=recent, prefix=INDIVIDUAL_PREFIX)
+
+    @app.route('/individual-test/<code>')
+    @login_required()
+    def individual_test_detail(code):
+        if session.get('role') not in ('user', 'admin'):
+            return 'Access denied', 403
+        found = next(((g['suite'], row) for g in individual_catalog() for row in g['standards'] if row['standard'].code == code), None)
+        if found is None:
+            abort(404)
+        suite, row = found
+        categories = {}
+        for item in StandardItem.query.filter_by(standard_id=row['standard'].id, is_enabled=True).order_by(StandardItem.order_index.asc(), StandardItem.id.asc()).all():
+            categories.setdefault(item.category or 'Other', []).append({'item': item, 'evidence': expected_evidence_for_item(item)})
+        recent = [c for c in DocumentCheck.query.filter(DocumentCheck.user_id == session['user_id'],
+                                                        DocumentCheck.assessment_use_case == INDIVIDUAL_PREFIX + code)
+                  .order_by(DocumentCheck.created_at.desc()).limit(10).all() if ap.VIEW in ap.check_permissions(c)]
+        derived = any(r['item'].item_code.startswith('EIGDA-') for rows in categories.values() for r in rows)
+        return render_template('user/individual_test_detail.html', suite=suite, standard=row['standard'], count=row['count'],
+                               categories=categories, recent=recent, can_upload=session.get('role') == 'user', derived=derived)
+
     @app.route('/upload', methods=['POST'])
     @login_required(role='user')
     def upload_document():
+        individual = request.form.get('individual_test') == '1'
+        return_to = request.form.get('return_to', '')
+        # Only individual-test pages may ask to be returned to; anything else goes to the old dashboard.
+        back = return_to if individual and return_to.startswith('/individual-test/') else url_for('dashboard')
         files = [f for f in request.files.getlist('pdf_files') if f and f.filename]
         test_suite_id = request.form.get('test_suite_id', type=int)
         selected_standard_ids = request.form.getlist('standard_ids')
@@ -467,29 +514,31 @@ def create_app():
             flash('Invalid organization subtype.', 'danger')
             return redirect(url_for('gov.domain_detail', slug=domain_slug))
         assessment_use_case = request.form.get('assessment_use_case', '').strip()[:255]
+        if not individual and assessment_use_case.startswith(INDIVIDUAL_PREFIX):
+            assessment_use_case = ''  # the prefix is reserved for checks started from Individual Test
         if data_classification not in ('open', 'confidential'):
             flash('Please select the document confidentiality level before uploading.', 'warning')
-            return redirect(url_for('dashboard'))
+            return redirect(back)
         if request.form.get('classification_acknowledged') != data_classification:
             flash('กรุณาเลือกระดับเอกสารและกดรับทราบก่อนเริ่มประเมิน', 'warning')
-            return redirect(url_for('dashboard'))
+            return redirect(back)
         if not files:
             flash('Please select at least one PDF file.', 'warning')
-            return redirect(url_for('dashboard'))
+            return redirect(back)
         if any(not f.filename.lower().endswith('.pdf') for f in files):
             flash('All uploaded files must be PDF documents.', 'warning')
-            return redirect(url_for('dashboard'))
+            return redirect(back)
         for f in files:
             problems = inspect_pdf(f.stream, app.config.get('MAX_PDF_PAGES', 400))
             if problems:
                 flash(f'{f.filename}: ' + ' · '.join(problems), 'warning')
-                return redirect(url_for('dashboard'))
+                return redirect(back)
         if not test_suite_id:
             flash('Please select a Test Suite.', 'warning')
-            return redirect(url_for('dashboard'))
+            return redirect(back)
         if not selected_standard_ids:
             flash('Please select at least one standard, law, framework, or guideline.', 'warning')
-            return redirect(url_for('dashboard'))
+            return redirect(back)
 
         test_suite = Template.query.get_or_404(test_suite_id)
         allowed_codes = set(json_loads(test_suite.applicable_framework_codes_json, default=[]))
@@ -497,15 +546,23 @@ def create_app():
             selected_ids_int = [int(x) for x in selected_standard_ids]
         except (TypeError, ValueError):
             flash('Invalid framework selection.', 'danger')
-            return redirect(url_for('dashboard'))
+            return redirect(back)
         selected_frameworks = Standard.query.filter(Standard.id.in_(selected_ids_int), Standard.is_enabled == True).all()
         selected_codes = {x.code for x in selected_frameworks}
         if len(selected_frameworks) != len(set(selected_ids_int)):
             flash('One or more selected frameworks are invalid or disabled.', 'danger')
-            return redirect(url_for('dashboard'))
+            return redirect(back)
         if allowed_codes and not selected_codes.issubset(allowed_codes):
             flash('One or more selected standards/laws are not applicable to the selected Test Suite.', 'danger')
-            return redirect(url_for('dashboard'))
+            return redirect(back)
+        if individual:
+            if len(selected_frameworks) != 1:
+                flash('Individual Test ตรวจได้ครั้งละหนึ่งมาตรฐาน', 'warning')
+                return redirect(back)
+            if not StandardItem.query.filter_by(standard_id=selected_frameworks[0].id, is_enabled=True).first():
+                flash('มาตรฐานนี้ยังไม่มีเกณฑ์ตรวจ', 'warning')
+                return redirect(back)
+            assessment_use_case = INDIVIDUAL_PREFIX + selected_frameworks[0].code
 
         # Create the assessment first, then attach multiple source PDFs.
         check = DocumentCheck(
