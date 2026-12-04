@@ -702,16 +702,18 @@ details.acc .acc-body{padding:12px 16px 16px 36px;font-size:var(--fs-sm)}
 
 /* Individual Test: standard tiles per Test Suite, then one standard with its test cases and upload card */
 .it-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(15rem,1fr));gap:var(--sp-3);margin-top:var(--sp-4)}
-.it-tile{display:flex;flex-direction:column;gap:var(--sp-2);min-height:var(--touch);padding:var(--sp-4);border:var(--bw) solid color-mix(in srgb,var(--accent) 28%,#fff);border-radius:var(--r);background:color-mix(in srgb,var(--accent) 6%,#fff);color:var(--ink);text-decoration:none}
-a.it-tile:hover{border-color:var(--accent);background:#fff;color:var(--ink)}
-.it-tile.is-off{background:var(--paper);border-color:var(--rule);color:var(--muted)}
 .nav-tabs.it-tabs{flex-wrap:wrap;overflow-x:visible}  /* three kinds must all be visible on a phone */
-.it-top .dc-ver,.it-top .dc-draft{white-space:nowrap}
-.it-top{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-2)}
-.it-code{color:var(--navy);font-size:var(--fs-base)}
-.it-name{flex:1;color:var(--ink-2);font-size:var(--fs-sm);line-height:1.45}
-.it-foot{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-2);color:var(--muted);font-size:var(--fs-sm)}
-.it-go{color:var(--accent);font-weight:600}
+.it-tile{display:flex;flex-direction:column;gap:var(--sp-2);height:100%;min-height:var(--touch);padding:var(--sp-4);border:var(--bw) solid color-mix(in srgb,var(--accent) 28%,#fff);border-radius:var(--r);background:color-mix(in srgb,var(--accent) 6%,#fff);color:var(--ink);text-decoration:none}
+a.it-tile:hover,a.it-tile:focus-visible{border-color:var(--accent);box-shadow:0 0 0 var(--bw) var(--accent);color:var(--ink);outline:var(--bw) solid transparent}  /* ring only: the fill must not change, or hovered tiles look like a different kind. The transparent outline shows in forced-colors (high contrast) mode, where box-shadow is dropped */
+.it-tile.is-off{background:var(--paper);border-color:var(--rule);color:var(--muted)}
+.it-code,.it-name{display:-webkit-box;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}  /* long Thai act names: cap the height, the full name is in the title attribute */
+.it-code{-webkit-line-clamp:3;color:var(--navy);font-size:var(--fs-base);line-height:1.4}
+.it-name{-webkit-line-clamp:2;color:var(--ink-2);font-size:var(--fs-sm);line-height:1.45}
+.it-foot{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-2);margin-top:auto;padding-top:var(--sp-2);color:var(--muted);font-size:var(--fs-sm)}  /* margin-top:auto keeps every footer on the card bottom */
+.it-count{white-space:nowrap;flex:none}
+@media(max-width:575px){.it-head{flex-wrap:wrap}.it-head .ov-h{flex:1 1 0;min-width:0}.it-head .it-count{flex-basis:100%}}  /* phone: a long suite name keeps its width, the count drops to its own line */
+.it-meta{display:flex;align-items:center;gap:var(--sp-2);flex-wrap:wrap}
+.it-go{color:var(--accent);font-weight:600;white-space:nowrap}
 .dc-stage.it-layout{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);align-items:start}
 .it-side{position:sticky;top:calc(var(--topbar-h) + var(--sp-4))}
 .it-cases{display:flex;flex-direction:column;gap:var(--sp-2);margin-top:var(--sp-4)}
