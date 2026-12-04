@@ -5,7 +5,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#12213a">
-  <link rel="icon" type="image/png" href="{{ url_for('static', filename='favicon.png') }}">
+  <link rel="icon" type="image/png" href="{{ url_for('static', filename='image/favicon.png') }}">
   <title>{% block title %}EI-DA Platform{% endblock %}</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -53,7 +53,7 @@
   {% if shell %}
   <aside class="app-sidebar" id="appSidebar">
     <a class="brand" href="{{ url_for('home') }}">
-      <span class="brand-plate"><img class="brand-logo" src="{{ url_for('static', filename='EIDA-light.png') }}" alt="EI-DA · AI Governance Document Review"></span>
+      <span class="brand-plate"><img class="brand-logo" src="{{ url_for('static', filename='image/EIDA-light.png') }}" alt="EI-DA · AI Governance Document Review"></span>
     </a>
     <nav class="side-nav" aria-label="เมนูหลัก">
       {% set ep = request.endpoint or '' %}

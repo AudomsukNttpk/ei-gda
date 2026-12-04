@@ -693,7 +693,7 @@ details.acc .acc-body{padding:12px 16px 16px 36px;font-size:var(--fs-sm)}
 .dc-resume-time{color:var(--muted)}
 .dc-resume-rich .dc-more{margin-left:auto}
 
-/* logo: light-on-dark artwork (EIDA-light.png), centred in the sidebar with no plate */
+/* logo: light-on-dark artwork (image/EIDA-light.png), centred in the sidebar with no plate */
 .app-sidebar .brand{padding:var(--sp-2) 0 var(--sp-4);justify-content:center}
 .brand-plate{display:flex;justify-content:center;line-height:0}
 .brand-logo{display:block;width:152px;height:auto;max-width:none;transition:width .22s cubic-bezier(.4,0,.2,1)}
