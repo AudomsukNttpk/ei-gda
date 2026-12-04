@@ -116,6 +116,8 @@ def create_app():
 
     @app.route('/register', methods=['GET', 'POST'])
     def register():
+        if request.method == 'GET' and session.get('user_id'):
+            return redirect_by_role()  # a signed-in user would otherwise see this form inside the app shell
         if request.method == 'POST':
             full_name = request.form.get('full_name', '').strip()
             email = request.form.get('email', '').strip().lower()
@@ -140,6 +142,8 @@ def create_app():
 
     @app.route('/login', methods=['GET', 'POST'])
     def login():
+        if request.method == 'GET' and session.get('user_id'):
+            return redirect_by_role()  # same as the ThaiD entry; POST still works so a user can switch accounts
         if request.method == 'POST':
             username_or_email = request.form.get('username_or_email', '').strip()
             password = request.form.get('password', '').strip()

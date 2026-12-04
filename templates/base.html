@@ -1,4 +1,5 @@
 <!doctype html>
+{# Sign-in and register pages set auth_page, so they never sit inside the app shell even when a session exists. #}{% set shell = session.get('user_id') and not auth_page %}
 <html lang="th">
 <head>
   <meta charset="utf-8">
@@ -49,7 +50,7 @@
       </div>
     </div>
   </div>
-  {% if session.get('user_id') %}
+  {% if shell %}
   <aside class="app-sidebar" id="appSidebar">
     <a class="brand" href="{{ url_for('home') }}">
       <span class="brand-plate"><img class="brand-logo" src="{{ url_for('static', filename='EIDA-light.png') }}" alt="EI-DA · AI Governance Document Review"></span>
@@ -94,8 +95,8 @@
   </aside>
   {% endif %}
 
-  <div class="{{ 'app-shell' if session.get('user_id') else 'auth-shell' }}">
-    {% if session.get('user_id') %}
+  <div class="{{ 'app-shell' if shell else 'auth-shell' }}">
+    {% if shell %}
     <header class="app-topbar">
       <button class="icon-btn sidebar-toggle" type="button" aria-label="ย่อเมนู" aria-controls="appSidebar" aria-expanded="true" title="ย่อเมนู"><i class="bi bi-list" aria-hidden="true"></i></button>
       <div class="topbar-title"><span class="eyebrow">{% block eyebrow %}{{ current_org or 'EI-DA' }}{% endblock %}</span><strong>{% block page_title %}ภาพรวม{% endblock %}</strong></div>

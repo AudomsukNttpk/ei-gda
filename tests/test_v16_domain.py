@@ -1276,6 +1276,32 @@ class SecurityTests(Base):
         self.app.config['ADMIN_LOGIN_ALIAS'] = 'adminbuu'
         self.assertEqual(client.post('/login', data=data).status_code, 302)
 
+    def test_login_and_register_pages_skip_signed_in_users(self):
+        # Opening them while signed in once drew the login card inside the app shell (sidebar and top bar).
+        client = self.client_for(self.owner)
+        for path in ('/login', '/register'):
+            response = client.get(path)
+            self.assertEqual((response.status_code, response.headers['Location']), (302, '/overview'), path)
+        self.assertEqual(self.app.test_client().get('/login').status_code, 200)
+
+    def test_failed_login_by_signed_in_user_stays_outside_the_app_shell(self):
+        # Two tabs: signed in on one, a wrong password on the other. The form page must not get the sidebar.
+        response = self.client_for(self.owner).post('/login', data={'username_or_email': 'nobody@example.invalid', 'password': 'wrong'})
+        html = response.get_data(as_text=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('auth-shell', html)
+        self.assertNotIn('app-shell', html)
+
+    def test_signed_in_user_can_still_switch_account_by_login(self):
+        from werkzeug.security import generate_password_hash
+        self.admin.password_hash = generate_password_hash('correct horse battery')
+        db.session.commit()
+        client = self.client_for(self.owner)
+        response = client.post('/login', data={'username_or_email': self.admin.email, 'password': 'correct horse battery'})
+        self.assertEqual(response.status_code, 302)
+        with client.session_transaction() as session:
+            self.assertEqual(session['user_id'], self.admin.id)
+
     def test_weak_registration_password_rejected(self):
         client = self.app.test_client()
         client.post('/register', data={'full_name': 'N', 'email': 'new@example.invalid', 'password': 'short'})
