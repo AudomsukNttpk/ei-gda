@@ -66,6 +66,16 @@ class IndividualTestTests(Base):
         self.assertIn('>TS04</span><h2 class="ov-h" id="it-suite-%d">AI Risk, Security & Privacy' % Template.query.filter_by(name='AI Risk, Security & Privacy').one().id, law)
         self.assertNotIn('TS01', law)
 
+    def test_only_a_draft_standard_shows_a_status_badge(self):
+        def tiles():
+            return unescape(self.owner_client.get('/individual-test').get_data(as_text=True))
+        html = tiles()
+        self.assertIn('ฉบับร่าง', html)  # ISO42007 and others are drafts
+        self.assertNotIn('ประกาศใช้แล้ว', html)
+        Standard.query.filter_by(source_type='international_standard_draft').update({'source_type': 'international_standard'})
+        db.session.commit()
+        self.assertNotIn('ฉบับร่าง', tiles())  # final standards carry no badge
+
     def test_same_law_in_several_suites_keeps_the_suite_it_was_opened_from(self):
         risk = Template.query.filter_by(name='AI Risk, Security & Privacy').one()
         data_suite = Template.query.filter_by(name='AI Data Quality & Governance').one()
