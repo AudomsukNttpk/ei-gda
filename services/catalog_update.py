@@ -54,7 +54,8 @@ def update_catalog(session):
             if code in existing:
                 existing[code].is_enabled = False
     seed_suites = {s['name']: s for s in SEED_DATA['templates']}
-    # The researched catalog only covers ISO. Laws, guidelines, frameworks and principles keep the suite mapping the seed defines.
+    # The researched catalog only covers ISO. Laws, guidelines, frameworks and principles follow the seed's suite mapping,
+    # but only for a suite that has none yet, so a list an admin trimmed on the Test Suites page is not put back on every run.
     non_iso = {code for (code,) in session.query(Standard.code).filter(Standard.source_type.notin_(ISO_TYPES))}
     for name, codes in catalog['suite_mappings'].items():
         suite = session.query(Template).filter_by(name=name).first()
@@ -69,7 +70,8 @@ def update_catalog(session):
             session.add(suite)
             stats['new_suites'] += 1
         current = json_loads(suite.applicable_framework_codes_json, default=[])
-        seeded = [c for c in seed_suites.get(name, {}).get('applicable_framework_codes', []) if c in non_iso]
+        has_non_iso = any(c in non_iso for c in current)
+        seeded = [] if has_non_iso else [c for c in seed_suites.get(name, {}).get('applicable_framework_codes', []) if c in non_iso]
         suite.applicable_framework_codes_json = json_dumps(list(dict.fromkeys(current + codes + seeded)))
         suite.is_enabled = True
     session.flush()

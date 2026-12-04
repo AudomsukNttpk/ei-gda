@@ -31,6 +31,7 @@ docker compose exec web python update_international_catalog.py --apply
 - **ปิดการใช้งาน** (`is_enabled = false`) เกณฑ์เดิม 9 ข้อของ ISO 42001 (4.1, 5.1, 5.2, 6.1, 7.1, 8.1, 8.2, 9.1, 10.1) เพื่อไม่ให้นับซ้ำ แถวยังอยู่ใน DB ประเมินเก่ายังอ้างถึงได้
 - ไม่แตะผู้ใช้ ประวัติการประเมิน หรือโครงสร้างตาราง
 - รันซ้ำได้ ผลเหมือนเดิม (idempotent)
+- การผูกกฎหมาย/Guideline ทำเฉพาะชุดที่ **ยังไม่มีกฎหมาย/Guideline อยู่เลย** ชุดที่ admin เคยปรับรายการเองในหน้า Test Suites จะไม่ถูกเติมกลับ (ถ้า admin เอากฎหมาย/Guideline ออกจนหมดทั้งชุด การรันครั้งถัดไปจะเติมตาม seed อีกครั้งหนึ่ง)
 
 ## ก่อนเริ่ม
 
@@ -58,7 +59,9 @@ docker compose exec web ls update_international_catalog.py data/international_st
 
 > ⚠️ **ก่อน deploy/rebuild คอนเทนเนอร์ ให้สำรอง DB ออกมาก่อนเสมอ** ตาม `.env` ของ server DB เป็น SQLite ที่ `/app/demo/pilot_demo.db` ถ้าโฟลเดอร์นี้ไม่ได้อยู่ใน volume ข้อมูลอยู่ในชั้นของคอนเทนเนอร์ และคำสั่งอย่าง `docker compose up -d --build` ที่สร้างคอนเทนเนอร์ใหม่ **จะทำให้ข้อมูลหาย**
 >
-> ตรวจว่ามี volume หรือไม่: `docker compose config | grep -n "/app/demo"` (ไม่ขึ้นอะไร = ไม่มี volume)
+> ตรวจว่ามี volume หรือไม่: `docker compose config | grep -nE 'target: /app/demo$'` (ไม่ขึ้นอะไร = ไม่มี volume, ขึ้นบรรทัด `target: /app/demo` = มี volume)
+>
+> อย่าใช้ `grep "/app/demo"` เฉยๆ เพราะจะเจอบรรทัด `DATABASE_URL: sqlite:////app/demo/...` จาก `.env` ทั้งที่ไม่มี volume แล้วเข้าใจผิดว่าข้อมูลปลอดภัย
 >
 > สำรอง: `docker compose cp web:/app/demo/pilot_demo.db ./pilot_demo.before-catalog.db`
 >
@@ -69,6 +72,8 @@ docker compose exec web ls update_international_catalog.py data/international_st
 ### 1. สำรองข้อมูล
 
 DB ของ server ตาม `.env` เป็น SQLite ที่ `/app/demo/pilot_demo.db` ในคอนเทนเนอร์ (ไม่ได้อยู่ใน volume) คัดลอกออกมาไว้ที่เครื่อง server:
+
+> ควรสำรองตอนที่ไม่มีใครใช้งานอยู่ เพราะการคัดลอกไฟล์ SQLite ขณะมีคนบันทึกข้อมูล อาจได้ไฟล์ที่ไม่สมบูรณ์ (โค้ดไม่ได้ตั้งโหมด WAL ไฟล์เดียวคือฐานข้อมูลทั้งหมด) ถ้าต้องการให้แน่ใจ ให้ `docker compose stop web` ก่อนคัดลอก แล้ว `docker compose start web` หลังเสร็จ (คัดลอกจากคอนเทนเนอร์ที่หยุดอยู่ได้ด้วย `docker compose cp`)
 
 ```bash
 docker compose cp web:/app/demo/pilot_demo.db ./pilot_demo.before-catalog.db

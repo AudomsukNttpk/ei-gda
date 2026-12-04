@@ -151,6 +151,16 @@ class CatalogTests(unittest.TestCase):
         update_catalog(db.session)
         db.session.commit()
         self.assertEqual(json_loads(risk.applicable_framework_codes_json), before)  # idempotent
+        # An admin who trimmed a suite's laws on the Test Suites page keeps that choice when the update runs again.
+        ethics = Template.query.filter_by(name='AI Ethics, Transparency & Trustworthiness').one()
+        ethics.applicable_framework_codes_json = json_dumps(['ISO22989', 'ETDA_AI_GOV'])  # PDPA and EU AI Act removed on purpose
+        db.session.commit()
+        update_catalog(db.session)
+        db.session.commit()
+        ethics_codes = json_loads(ethics.applicable_framework_codes_json)
+        self.assertNotIn('TH_PDPA_2562', ethics_codes)
+        self.assertNotIn('EU_AI_ACT_2024', ethics_codes)
+        self.assertIn('ETDA_AI_GOV', ethics_codes)
 
     def test_import_script_preview_runs_on_sqlite(self):
         # The demo server uses SQLite; the script once crashed there on a MySQL-only connect option.
