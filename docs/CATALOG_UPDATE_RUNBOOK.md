@@ -1,6 +1,25 @@
-# Runbook: อัปเดต catalog มาตรฐาน ISO บน server
+# Runbook: อัปเดต catalog และจัดหมวดชุดทดสอบ (Test Suite) บน server
 
-ใช้เมื่อหน้า **Individual Test** (`/individual-test`) ขึ้นชุดทดสอบ (TS01–TS08) แต่ **ไม่มีมาตรฐานให้เลือก** หรือ ISO/IEC 42001 ยังมีเกณฑ์เดิม 9 ข้อปนอยู่
+ใช้เมื่อหน้า **Individual Test** (`/individual-test`) มีอาการใดอาการหนึ่ง:
+- ชุดทดสอบ (TS01–TS08) **ไม่มีมาตรฐานให้เลือก**
+- แท็บ **กฎหมาย (Law)** หรือ **Guideline** ว่าง
+- ISO/IEC 42001 ยังมีเกณฑ์เดิม 9 ข้อปนอยู่
+
+## สรุป: สิ่งที่ต้องรันบน Docker (หมวด Standard / กฎหมาย / Guideline)
+
+รันบนเครื่อง server ในโฟลเดอร์ที่มี `docker-compose.yml` (อธิบายแต่ละข้อในหัวข้อถัดไป) ถ้าบริการเว็บไม่ได้ชื่อ `web` ให้เปลี่ยนชื่อ
+
+```bash
+# 0) ถ้าต้อง deploy โค้ดใหม่ก่อน: สำรอง DB ออกมานอกคอนเทนเนอร์ "ก่อน" (ดูคำเตือนในหัวข้อ "ก่อนเริ่ม")
+docker compose cp web:/app/demo/pilot_demo.db ./pilot_demo.before-catalog.db
+
+# 1) (หลัง deploy โค้ดใหม่แล้ว) ใช้การอัปเดต: เพิ่มเกณฑ์ ผูกชุดทดสอบ จัดหมวด ปิดเกณฑ์ ISO 42001 เดิม
+docker compose exec web python update_international_catalog.py --apply
+
+# 2) ตรวจผล: จำนวน ISO / กฎหมาย / Guideline ต่อชุด และเกณฑ์ ISO 42001 (ต้องได้ 20) ดูคำสั่งเต็มในขั้นตอนที่ 4
+```
+
+แล้วเปิด `https://governance.testbedstudio.ai/individual-test` รีเฟรช ต้องเห็น 3 แท็บ (Standard (ISO), กฎหมาย (Law), Guideline) แต่ละแท็บแสดงมาตรฐานจัดตามชุด TS ไม่ต้องรีสตาร์ตเว็บ
 
 ## ทำไมต้องรัน
 
@@ -36,6 +55,14 @@ docker compose exec web ls update_international_catalog.py data/international_st
 ```
 
 ถ้าไม่พบไฟล์ แปลว่ายังไม่ได้ deploy โค้ดล่าสุด ให้ deploy ก่อน
+
+> ⚠️ **ก่อน deploy/rebuild คอนเทนเนอร์ ให้สำรอง DB ออกมาก่อนเสมอ** ตาม `.env` ของ server DB เป็น SQLite ที่ `/app/demo/pilot_demo.db` ถ้าโฟลเดอร์นี้ไม่ได้อยู่ใน volume ข้อมูลอยู่ในชั้นของคอนเทนเนอร์ และคำสั่งอย่าง `docker compose up -d --build` ที่สร้างคอนเทนเนอร์ใหม่ **จะทำให้ข้อมูลหาย**
+>
+> ตรวจว่ามี volume หรือไม่: `docker compose config | grep -n "/app/demo"` (ไม่ขึ้นอะไร = ไม่มี volume)
+>
+> สำรอง: `docker compose cp web:/app/demo/pilot_demo.db ./pilot_demo.before-catalog.db`
+>
+> ถ้า deploy แล้วข้อมูลหาย: คัดลอกไฟล์สำรองกลับ (`docker compose cp ./pilot_demo.before-catalog.db web:/app/demo/pilot_demo.db`) แล้ว `docker compose restart web`
 
 ## ขั้นตอน
 
@@ -85,7 +112,7 @@ docker compose exec web python update_international_catalog.py --apply
 ผลที่ควรเห็น:
 
 ```text
-Applied: {"new_standards": 0, "new_items": 20, "new_suites": 0}
+Applied: {"new_standards": 0, "new_items": 20, "new_suites": 0}   (ตัวเลขอาจต่างตามสถานะ DB; ถ้าเคยรันแล้วจะเป็น 0 ทั้งหมด แต่การผูกชุดยังถูกทำให้ครบ)
 Catalog backup: /app/reports/catalog_before_v14_3_<เวลา>.json
 ```
 
@@ -100,38 +127,51 @@ docker compose exec -T web python - <<'PY'
 import json
 from app import app
 from models import Template, Standard, StandardItem
+from services.standards_catalog import reference_kind
 with app.app_context():
-    for t in Template.query.order_by(Template.display_order):
-        print(t.name, '| standards:', len(json.loads(t.applicable_framework_codes_json or '[]')))
+    kind = {s.code: reference_kind(s.source_type) for s in Standard.query.filter_by(is_enabled=True)}
+    print('suite | ISO | law | guideline')
+    for t in Template.query.order_by(Template.display_order, Template.id):
+        codes = json.loads(t.applicable_framework_codes_json or '[]')
+        n = {k: sum(1 for c in codes if kind.get(c) == k) for k in ('standard', 'law', 'guideline')}
+        print(t.name, '|', n['standard'], '|', n['law'], '|', n['guideline'])
     s = Standard.query.filter_by(code='ISO42001').one()
     print('ISO42001 enabled criteria:', StandardItem.query.filter_by(standard_id=s.id, is_enabled=True).count())
 PY
 ```
 
-ผลที่ควรเห็นหลังใช้จริง:
+ผลที่ควรเห็นหลังใช้จริง (ตัวเลขของ DB ทดสอบในเครื่อง ของ server อาจต่างได้ถ้ามีมาตรฐานที่เพิ่มเอง):
 
 ```text
-AI Foundation & Architecture | standards: 11
-AI Governance & Management | standards: 11
-AI Ethics, Transparency & Trustworthiness | standards: 18
-AI Risk, Security & Privacy | standards: 15
-AI Data Quality & Governance | standards: 19
-AI Evaluation & Quality Assurance | standards: 12
-AI Life Cycle Assurance | standards: 8
-AI Application & Use-Case Assurance | standards: 15
+suite | ISO | law | guideline
+AI Foundation & Architecture | 7 | 0 | 4
+AI Governance & Management | 5 | 1 | 5
+AI Ethics, Transparency & Trustworthiness | 11 | 2 | 5
+AI Risk, Security & Privacy | 7 | 4 | 4
+AI Data Quality & Governance | 12 | 4 | 3
+AI Evaluation & Quality Assurance | 8 | 1 | 3
+AI Life Cycle Assurance | 2 | 1 | 5
+AI Application & Use-Case Assurance | 2 | 7 | 6
 ISO42001 enabled criteria: 20
 ```
 
-- ทุกชุดต้องมี `standards` มากกว่า 0 (ก่อนอัปเดต ชุดบน server เคยเป็น 0 ทั้งหมด)
-- ชุดทดสอบที่ผูกแล้วต้องมีทั้ง ISO และกฎหมาย/Guideline ตัวเลข `standards` รวมทั้งสามหมวด
+วิธีอ่านผล:
+- คอลัมน์ **ISO** = มาตรฐาน ISO (รวมฉบับร่าง) ต่อชุด คอลัมน์ **law** = กฎหมายไทยและ EU AI Act คอลัมน์ **guideline** = แนวปฏิบัติ, framework, หลักการ และมาตรฐานไทย (เช่น ETDA, NIST, OECD, DGA)
+- ทุกชุดต้องมี ISO มากกว่า 0 (ก่อนอัปเดต ชุดบน server เคยเป็น 0 ทั้งหมด)
+- ถ้า `law` และ `guideline` เป็น 0 ทุกชุด แปลว่ายังไม่ได้ผูกชุดตาม seed รัน `--apply` อีกครั้ง (ตัวอย่างโดยไม่มี `--apply` ไม่แสดงเรื่องนี้)
+- ชุด TS01 (AI Foundation & Architecture) ไม่มีกฎหมายเป็นเรื่องปกติ (`law` = 0)
 - `ISO42001 enabled criteria` ต้องเป็น **20** ถ้ายังเป็น 29 แปลว่าเกณฑ์เดิม 9 ข้อยังเปิดอยู่ รัน `--apply` อีกครั้ง
-- ตัวเลขด้านบนมาจาก DB ทดสอบในเครื่อง (ISO + กฎหมาย + Guideline รวมกัน) ของ server อาจต่างได้ถ้ามีมาตรฐานที่เพิ่มเอง
 
 จากนั้นเปิด `https://governance.testbedstudio.ai/individual-test` (login ด้วยบัญชีผู้ใช้ ไม่ใช่ committee) แล้วรีเฟรช ไม่ต้องรีสตาร์ตเว็บ เพราะแอปอ่าน DB สด
 
 สิ่งที่ควรเห็น:
-- ทั้ง 8 ชุด (TS01–TS08) มีมาตรฐานเป็นช่องให้กด
+- แท็บ 3 หมวดพร้อมจำนวน: **Standard (ISO)**, **กฎหมาย (Law)**, **Guideline** (DB ทดสอบในเครื่อง: 54 / 8 / 7)
+- แท็บ Standard ทั้ง 8 ชุด (TS01–TS08) มีมาตรฐานเป็นช่องให้กด ส่วนแท็บกฎหมายซ่อนชุดที่ไม่มีกฎหมาย (เช่น TS01)
+- ป้ายชุดเป็นรหัสจริง (TS01–TS08) ตรงกับชื่อชุด
 - เปิด `/individual-test/ISO42001` แล้วเห็น "20 เกณฑ์ตรวจ" และข้อความว่าเกณฑ์ขึ้นต้น `EIGDA-` เป็นการสรุปของ EI-DA ไม่ใช่ข้อกำหนดทางการ
+- เปิดกฎหมาย (เช่น PDPA) จากชุดใดชุดหนึ่ง แล้วเห็นชื่อชุดนั้นใน breadcrumb
+
+> ผลข้างเคียง: การผูกกฎหมาย/Guideline เข้าชุด ทำให้หน้าประเมินหลัก (Dashboard) เห็นรายการเหล่านี้ในแต่ละชุดด้วย
 
 ## ย้อนกลับ (ถ้าผลผิดปกติ)
 
@@ -149,6 +189,7 @@ docker compose start web
 
 | อาการ | ทำอะไร |
 |---|---|
+| แท็บ กฎหมาย (Law) หรือ Guideline ว่าง | ยังไม่ได้รัน `--apply` ด้วยโค้ดเวอร์ชันที่มีการจัดหมวด (PR "Group Individual Test into Standard (ISO), Law and Guideline") deploy โค้ดนั้นก่อน แล้วรัน `--apply` ใหม่ |
 | ไม่มีชุดทดสอบเลยในหน้า | ชุดทดสอบ (Test Suites) ถูกปิดหรือยังไม่มีใน DB ส่งผลคำสั่งตัวอย่างและภาพหน้านั้นมาดู |
 | หน้า `/individual-test` เปิดไม่ได้ / 404 | ยังไม่ได้ deploy โค้ดล่าสุด (ฟีเจอร์ Individual Test) |
 | 403 Access denied | บัญชีต้องเป็น `user` หรือ `admin` (committee ไม่เห็นหน้านี้) |
