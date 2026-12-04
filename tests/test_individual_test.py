@@ -43,6 +43,52 @@ class IndividualTestTests(Base):
         self.assertIn('ยังไม่มีเกณฑ์', html)
         self.assertIn('>Individual Test</span>', html)  # sidebar link
 
+    def test_index_groups_references_into_standard_law_and_guideline_tabs(self):
+        def page(query=''):
+            return unescape(self.owner_client.get('/individual-test' + query).get_data(as_text=True))
+        html = page()  # default tab is Standard (ISO)
+        for label in ('Standard (ISO)', 'กฎหมาย (Law)', 'Guideline'):
+            self.assertIn(label, html)
+        self.assertIn('/individual-test/ISO42001', html)
+        self.assertNotIn('/individual-test/TH_PDPA_2562', html)
+        self.assertNotIn('/individual-test/ETDA_AI_GOV', html)
+        law = page('?type=law')
+        self.assertIn('/individual-test/TH_PDPA_2562', law)
+        self.assertIn('/individual-test/EU_AI_ACT_2024', law)  # international regulation counts as a law
+        self.assertNotIn('/individual-test/ISO42001', law)
+        self.assertNotIn('/individual-test/NIST_AI_RMF', law)
+        guide = page('?type=guideline')
+        for code in ('ETDA_AI_GOV', 'NIST_AI_RMF', 'OECD_AI', 'DGA_DGF'):  # guideline, framework, principles, Thai standard
+            self.assertIn('/individual-test/' + code, guide)
+        self.assertNotIn('/individual-test/TH_PDPA_2562', guide)
+        self.assertEqual(page('?type=nonsense'), html)  # unknown tab falls back to the default
+        # Suites without laws are hidden on the law tab, and the TS numbers stay the real ones.
+        self.assertIn('>TS04</span><h2 class="ov-h" id="it-suite-%d">AI Risk, Security & Privacy' % Template.query.filter_by(name='AI Risk, Security & Privacy').one().id, law)
+        self.assertNotIn('TS01', law)
+
+    def test_same_law_in_several_suites_keeps_the_suite_it_was_opened_from(self):
+        risk = Template.query.filter_by(name='AI Risk, Security & Privacy').one()
+        data_suite = Template.query.filter_by(name='AI Data Quality & Governance').one()
+        for suite in (risk, data_suite):
+            self.assertIn('TH_PDPA_2562', json_loads(suite.applicable_framework_codes_json))
+        html = self.owner_client.get(f'/individual-test/TH_PDPA_2562?suite={data_suite.id}').get_data(as_text=True)
+        self.assertIn(f'name="test_suite_id" value="{data_suite.id}"', html)
+        self.assertIn(f'/individual-test?type=law#it-suite-{data_suite.id}', html)
+        html = self.owner_client.get('/individual-test/TH_PDPA_2562?suite=999999').get_data(as_text=True)  # not a suite of this law
+        self.assertNotIn('value="999999"', html)
+        self.assertIn('id="individualForm"', html)
+
+    def test_law_check_runs_through_the_same_individual_flow(self):
+        pdpa = Standard.query.filter_by(code='TH_PDPA_2562').one()
+        risk = Template.query.filter_by(name='AI Risk, Security & Privacy').one()
+        response = self.post_upload(self.owner_client, standards=[pdpa.id], test_suite_id=str(risk.id),
+                                    return_to='/individual-test/TH_PDPA_2562')
+        self.assertIn('/run-compliance', response.headers['Location'])
+        check = DocumentCheck.query.filter_by(assessment_use_case=PREFIX + 'TH_PDPA_2562').one()
+        self.assertEqual((check.template_id, json_loads(check.selected_standard_ids_json)), (risk.id, [pdpa.id]))
+        html = self.owner_client.get(f'/check/{check.id}').get_data(as_text=True)
+        self.assertIn(f'/individual-test/TH_PDPA_2562?suite={risk.id}', html)  # back link keeps the suite
+
     def test_detail_page_groups_cases_and_unknown_code_is_404(self):
         html = self.owner_client.get('/individual-test/ISO42001').get_data(as_text=True)
         self.assertIn('EIGDA-ISO42001-01', html)

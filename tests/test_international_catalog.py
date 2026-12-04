@@ -130,6 +130,28 @@ class CatalogTests(unittest.TestCase):
         suite = Template.query.filter_by(name='AI Governance & Management').one()
         self.assertIn('ISO42001', json_loads(suite.applicable_framework_codes_json))
 
+    def test_laws_and_guidelines_follow_the_seed_suite_mapping_but_iso_does_not_widen(self):
+        # A demo/server database whose suites list ISO only (or nothing) must gain the seed's non-ISO references.
+        foundation = Template.query.filter_by(name='AI Foundation & Architecture').one()
+        risk = Template.query.filter_by(name='AI Risk, Security & Privacy').one()
+        foundation.applicable_framework_codes_json = '[]'
+        risk.applicable_framework_codes_json = json_dumps(['ISO27001'])
+        db.session.commit()
+        update_catalog(db.session)
+        db.session.commit()
+        foundation_codes = json_loads(foundation.applicable_framework_codes_json)
+        risk_codes = json_loads(risk.applicable_framework_codes_json)
+        self.assertIn('NIST_AI_RMF', foundation_codes)  # a guideline/framework from the seed
+        self.assertIn('ETDA_AI_GOV', foundation_codes)
+        self.assertTrue({'TH_PDPA_2562', 'EU_AI_ACT_2024'} <= set(risk_codes))  # laws from the seed
+        self.assertIn('ISO27001', risk_codes)  # existing entries stay
+        # The seed also lists ISO38507 for this suite, but the researched catalog does not: ISO mapping stays catalog-driven.
+        self.assertNotIn('ISO38507', foundation_codes)
+        before = json_loads(risk.applicable_framework_codes_json)
+        update_catalog(db.session)
+        db.session.commit()
+        self.assertEqual(json_loads(risk.applicable_framework_codes_json), before)  # idempotent
+
     def test_import_script_preview_runs_on_sqlite(self):
         # The demo server uses SQLite; the script once crashed there on a MySQL-only connect option.
         import contextlib, io, tempfile

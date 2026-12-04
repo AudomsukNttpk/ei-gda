@@ -705,6 +705,7 @@ details.acc .acc-body{padding:12px 16px 16px 36px;font-size:var(--fs-sm)}
 .it-tile{display:flex;flex-direction:column;gap:var(--sp-2);min-height:var(--touch);padding:var(--sp-4);border:var(--bw) solid color-mix(in srgb,var(--accent) 28%,#fff);border-radius:var(--r);background:color-mix(in srgb,var(--accent) 6%,#fff);color:var(--ink);text-decoration:none}
 a.it-tile:hover{border-color:var(--accent);background:#fff;color:var(--ink)}
 .it-tile.is-off{background:var(--paper);border-color:var(--rule);color:var(--muted)}
+.nav-tabs.it-tabs{flex-wrap:wrap;overflow-x:visible}  /* three kinds must all be visible on a phone */
 .it-top .dc-ver,.it-top .dc-draft{white-space:nowrap}
 .it-top{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-2)}
 .it-code{color:var(--navy);font-size:var(--fs-base)}

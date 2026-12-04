@@ -2,12 +2,12 @@
 {% set parts = standard.name.split(' — ', 1) %}{% set draft = standard.source_type.endswith('_draft') %}
 {% block title %}{{ parts[0] }} · Individual Test · EI-DA{% endblock %}{% block page_title %}Individual Test{% endblock %}
 {% block head %}<script defer src="{{ url_for('static', filename='js/individual-test.js') }}"></script>{% endblock %}
-{% block breadcrumb %}{{ ui.crumbs([('Individual Test', url_for('individual_test')), (suite.name, url_for('individual_test') ~ '#it-suite-' ~ suite.id), (parts[0], None)]) }}{% endblock %}
+{% block breadcrumb %}{{ ui.crumbs([('Individual Test', url_for('individual_test')), (suite.name, url_for('individual_test', type=kind) ~ '#it-suite-' ~ suite.id), (parts[0], None)]) }}{% endblock %}
 {% block content %}
 <div class="gov dc fluid-page ov ov-canvas" style="--accent:var(--seal)">
  <div class="dc-frame">
   <header class="dc-head"><h1>{{ parts[0] }}</h1>
-   <p class="dc-qs ov-sub">{{ parts[1] if parts|length > 1 else standard.name }} · {{ count }} เกณฑ์ตรวจ{% if draft %} · <span class="dc-draft">ฉบับร่าง</span>{% endif %}</p>
+   <p class="dc-qs ov-sub">{{ parts[1] if parts|length > 1 else standard.code }} · {{ count }} เกณฑ์ตรวจ{% if draft %} · <span class="dc-draft">ฉบับร่าง</span>{% endif %}</p>
   </header>
 
   <div class="dc-stage it-layout">

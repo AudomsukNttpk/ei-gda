@@ -5,6 +5,16 @@ from pathlib import Path
 
 CATALOG_PATH = Path(__file__).resolve().parents[1] / 'data' / 'international_standards_v14_3.json'
 
+# The three kinds Individual Test groups references by; every source_type lands in exactly one.
+ISO_TYPES = ('international_standard', 'international_standard_draft')
+LAW_TYPES = ('thai_law', 'international_regulation')
+KIND_LABELS = {'standard': 'Standard (ISO)', 'law': 'กฎหมาย (Law)', 'guideline': 'Guideline'}
+
+
+def reference_kind(source_type):
+    """standard = ISO, law = laws and regulations, guideline = everything else (guidelines, frameworks, principles, Thai standards)."""
+    return 'standard' if source_type in ISO_TYPES else 'law' if source_type in LAW_TYPES else 'guideline'
+
 
 @lru_cache(maxsize=1)
 def load_catalog():

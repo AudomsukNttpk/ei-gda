@@ -15,6 +15,8 @@ from services.pdf_service import extract_text_from_pdf, extract_pages_from_pdf, 
 from services.kg_service import build_knowledge_graph, retrieve_relevant_items
 from services.local_model_service import score_with_local_model, local_model_enabled
 from services.gemini_service import score_with_gemini, gemini_enabled
+from services.standards_catalog import KIND_LABELS, reference_kind
+from services.domain_catalog import CORE_SUITES
 from services.scoring_service import run_hybrid_compliance, build_evidence_map
 from services.standards_catalog import load_catalog, standard_metadata, item_metadata
 from services.report_service import generate_system_report, generate_committee_report
@@ -475,8 +477,11 @@ def create_app():
         standards = {s.code: s for s in Standard.query.filter(Standard.is_enabled.is_(True), Standard.code.in_(codes)).all()} if codes else {}
         counts = dict(db.session.query(StandardItem.standard_id, db.func.count(StandardItem.id)).filter(
             StandardItem.is_enabled.is_(True), StandardItem.standard_id.in_([s.id for s in standards.values()])).group_by(StandardItem.standard_id).all()) if standards else {}
-        return [{'suite': suite, 'standards': [{'standard': standards[code], 'count': counts.get(standards[code].id, 0)}
-                                               for code in mapped[suite.id] if code in standards]} for suite in suites]
+        codes_by_name = {name: code for code, name in CORE_SUITES}
+        return [{'suite': suite, 'code': codes_by_name.get(suite.name, f'TS{n:02d}'), 'standards': [{'standard': standards[code], 'count': counts.get(standards[code].id, 0),
+                                                         'kind': reference_kind(standards[code].source_type)}
+                                                        for code in mapped[suite.id] if code in standards]}
+                for n, suite in enumerate(suites, 1)]
 
     @app.route('/individual-test')
     @login_required()
@@ -486,17 +491,24 @@ def create_app():
         recent = [c for c in DocumentCheck.query.filter(DocumentCheck.user_id == session['user_id'],
                                                         DocumentCheck.assessment_use_case.like(INDIVIDUAL_PREFIX + '%'))
                   .order_by(DocumentCheck.created_at.desc()).limit(20).all() if ap.VIEW in ap.check_permissions(c)]
-        return render_template('user/individual_test.html', groups=individual_catalog(), recent=recent, prefix=INDIVIDUAL_PREFIX)
+        catalog = individual_catalog()
+        kind = request.args.get('type') if request.args.get('type') in KIND_LABELS else 'standard'
+        tabs = [{'key': key, 'label': label, 'count': len({r['standard'].id for g in catalog for r in g['standards'] if r['kind'] == key})}
+                for key, label in KIND_LABELS.items()]
+        groups = [dict(g, standards=[r for r in g['standards'] if r['kind'] == kind]) for g in catalog]
+        return render_template('user/individual_test.html', groups=[g for g in groups if g['standards']], tabs=tabs, kind=kind,
+                               recent=recent, prefix=INDIVIDUAL_PREFIX)
 
     @app.route('/individual-test/<code>')
     @login_required()
     def individual_test_detail(code):
         if session.get('role') not in ('user', 'admin'):
             return 'Access denied', 403
-        found = next(((g['suite'], row) for g in individual_catalog() for row in g['standards'] if row['standard'].code == code), None)
-        if found is None:
+        matches = [(g['suite'], row) for g in individual_catalog() for row in g['standards'] if row['standard'].code == code]
+        if not matches:
             abort(404)
-        suite, row = found
+        # A law can sit in several suites; ?suite= keeps the suite the user came from.
+        suite, row = next((m for m in matches if m[0].id == request.args.get('suite', type=int)), matches[0])
         categories = {}
         for item in StandardItem.query.filter_by(standard_id=row['standard'].id, is_enabled=True).order_by(StandardItem.order_index.asc(), StandardItem.id.asc()).all():
             categories.setdefault(item.category or 'Other', []).append({'item': item, 'evidence': expected_evidence_for_item(item)})
@@ -505,7 +517,7 @@ def create_app():
                   .order_by(DocumentCheck.created_at.desc()).limit(10).all() if ap.VIEW in ap.check_permissions(c)]
         derived = any(r['item'].item_code.startswith('EIGDA-') for rows in categories.values() for r in rows)
         return render_template('user/individual_test_detail.html', suite=suite, standard=row['standard'], count=row['count'],
-                               categories=categories, recent=recent, can_upload=session.get('role') == 'user', derived=derived)
+                               categories=categories, recent=recent, can_upload=session.get('role') == 'user', derived=derived, kind=row['kind'])
 
     @app.route('/upload', methods=['POST'])
     @login_required(role='user')

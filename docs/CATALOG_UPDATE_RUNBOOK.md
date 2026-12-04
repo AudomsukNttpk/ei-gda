@@ -8,6 +8,7 @@
 
 สคริปต์ทำอะไร:
 - เพิ่มมาตรฐานและเกณฑ์ที่ยังไม่มี (รวมเกณฑ์ ISO/IEC 42001 ใหม่ 20 ข้อ) และผูกมาตรฐานเข้ากับ TS01–TS08
+- ผูก **กฎหมาย แนวปฏิบัติ framework และหลักการ** (ที่ไม่ใช่ ISO) เข้ากับ TS01–TS08 ตามที่ `seed_data.py` กำหนด เพื่อให้หน้า Individual Test แสดงครบ 3 หมวด: Standard (ISO), กฎหมาย (Law), Guideline ส่วนการผูก ISO ยังเป็นไปตามแค็ตตาล็อกวิจัยเท่านั้น และการผูกนี้ทำให้หน้าประเมินหลัก (Dashboard) เห็นกฎหมาย/Guideline เหล่านี้ในแต่ละชุดด้วย
 - **ปิดการใช้งาน** (`is_enabled = false`) เกณฑ์เดิม 9 ข้อของ ISO 42001 (4.1, 5.1, 5.2, 6.1, 7.1, 8.1, 8.2, 9.1, 10.1) เพื่อไม่ให้นับซ้ำ แถวยังอยู่ใน DB ประเมินเก่ายังอ้างถึงได้
 - ไม่แตะผู้ใช้ ประวัติการประเมิน หรือโครงสร้างตาราง
 - รันซ้ำได้ ผลเหมือนเดิม (idempotent)
@@ -110,20 +111,21 @@ PY
 ผลที่ควรเห็นหลังใช้จริง:
 
 ```text
-AI Foundation & Architecture | standards: 7
-AI Governance & Management | standards: 5
-AI Ethics, Transparency & Trustworthiness | standards: 11
-AI Risk, Security & Privacy | standards: 7
-AI Data Quality & Governance | standards: 12
-AI Evaluation & Quality Assurance | standards: 8
-AI Life Cycle Assurance | standards: 2
-AI Application & Use-Case Assurance | standards: 2
+AI Foundation & Architecture | standards: 11
+AI Governance & Management | standards: 11
+AI Ethics, Transparency & Trustworthiness | standards: 18
+AI Risk, Security & Privacy | standards: 15
+AI Data Quality & Governance | standards: 19
+AI Evaluation & Quality Assurance | standards: 12
+AI Life Cycle Assurance | standards: 8
+AI Application & Use-Case Assurance | standards: 15
 ISO42001 enabled criteria: 20
 ```
 
 - ทุกชุดต้องมี `standards` มากกว่า 0 (ก่อนอัปเดต ชุดบน server เคยเป็น 0 ทั้งหมด)
+- ชุดทดสอบที่ผูกแล้วต้องมีทั้ง ISO และกฎหมาย/Guideline ตัวเลข `standards` รวมทั้งสามหมวด
 - `ISO42001 enabled criteria` ต้องเป็น **20** ถ้ายังเป็น 29 แปลว่าเกณฑ์เดิม 9 ข้อยังเปิดอยู่ รัน `--apply` อีกครั้ง
-- ตัวเลขจำนวนมาตรฐานต่อชุดด้านบนมาจาก DB ทดสอบในเครื่อง ของ server อาจต่างได้ถ้ามีมาตรฐานที่เพิ่มเอง
+- ตัวเลขด้านบนมาจาก DB ทดสอบในเครื่อง (ISO + กฎหมาย + Guideline รวมกัน) ของ server อาจต่างได้ถ้ามีมาตรฐานที่เพิ่มเอง
 
 จากนั้นเปิด `https://governance.testbedstudio.ai/individual-test` (login ด้วยบัญชีผู้ใช้ ไม่ใช่ committee) แล้วรีเฟรช ไม่ต้องรีสตาร์ตเว็บ เพราะแอปอ่าน DB สด
 

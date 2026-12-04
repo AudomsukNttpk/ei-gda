@@ -4,26 +4,27 @@
 <div class="gov dc fluid-page ov ov-canvas" style="--accent:var(--seal)">
  <div class="dc-frame">
   <header class="dc-head"><h1>Individual Test</h1>
-   <p class="dc-qs ov-sub">เลือกมาตรฐาน ISO ที่ต้องการ แล้วตรวจเอกสารทีละมาตรฐาน</p>
+   <p class="dc-qs ov-sub">เลือกมาตรฐาน กฎหมาย หรือแนวปฏิบัติที่ต้องการ แล้วตรวจเอกสารทีละรายการ</p>
   </header>
 
   <div class="dc-stage">
-   {% for g in groups %}{% set tsn = '%02d'|format(loop.index) %}
+   <nav aria-label="หมวดอ้างอิง"><ul class="nav nav-tabs gov-tabs it-tabs">{% for t in tabs %}<li class="nav-item"><a class="nav-link {{ 'active' if t.key == kind }}" href="{{ url_for('individual_test', type=t.key) }}"{{ ' aria-current="page"'|safe if t.key == kind }}>{{ t.label }} <span class="dc-bn">{{ t.count }}</span></a></li>{% endfor %}</ul></nav>
+   {% for g in groups %}
    <section class="dc-panel ov-recent" aria-labelledby="it-suite-{{ g.suite.id }}">
-    <div class="dc-bh ov-bh"><span class="dc-mark" aria-hidden="true"></span><span class="dc-pill">TS{{ tsn }}</span><h2 class="ov-h" id="it-suite-{{ g.suite.id }}">{{ g.suite.name }}</h2><span class="dc-bn">{{ g.standards|length }} มาตรฐาน</span></div>
+    <div class="dc-bh ov-bh"><span class="dc-mark" aria-hidden="true"></span><span class="dc-pill">{{ g.code }}</span><h2 class="ov-h" id="it-suite-{{ g.suite.id }}">{{ g.suite.name }}</h2><span class="dc-bn">{{ g.standards|length }} มาตรฐาน</span></div>
     {% if g.standards %}<div class="it-grid">
      {% for row in g.standards %}{% set st = row.standard %}{% set parts = st.name.split(' — ', 1) %}{% set draft = st.source_type.endswith('_draft') %}
-     {% if row.count %}<a class="it-tile" href="{{ url_for('individual_test_detail', code=st.code) }}">
+     {% if row.count %}<a class="it-tile" href="{{ url_for('individual_test_detail', code=st.code, suite=g.suite.id) }}">
      {% else %}<div class="it-tile is-off" aria-disabled="true">{% endif %}
       <span class="it-top"><strong class="it-code">{{ parts[0] }}</strong><span class="{{ 'dc-draft' if draft else 'dc-ver' }}">{{ 'ฉบับร่าง' if draft else 'ประกาศใช้แล้ว' }}</span></span>
-      <span class="it-name">{{ parts[1] if parts|length > 1 else st.name }}</span>
+      {% if parts|length > 1 %}<span class="it-name">{{ parts[1] }}</span>{% endif %}
       <span class="it-foot">{% if row.count %}<span>{{ row.count }} เกณฑ์ตรวจ</span><span class="it-go">เริ่มตรวจ <i class="bi bi-chevron-right" aria-hidden="true"></i></span>{% else %}<span>ยังไม่มีเกณฑ์</span>{% endif %}</span>
      {% if row.count %}</a>{% else %}</div>{% endif %}
      {% endfor %}
     </div>{% else %}<p class="small-note ov-empty">ยังไม่มีมาตรฐานที่เปิดใช้งานในชุดนี้</p>{% endif %}
    </section>
    {% else %}
-   <section class="dc-panel ov-recent"><p class="small-note ov-empty">ยังไม่มี Test Suite ที่เปิดใช้งาน</p></section>
+   <section class="dc-panel ov-recent"><p class="small-note ov-empty">ยังไม่มีรายการในหมวดนี้</p></section>
    {% endfor %}
 
    <section class="dc-panel ov-recent" aria-labelledby="it-recent">

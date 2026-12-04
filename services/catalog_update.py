@@ -1,6 +1,6 @@
 """Additive catalog import. Never updates users or assessments. Legacy items stay in the table; only codes a catalog entry lists under "retires" are switched off."""
 from models import Standard, StandardItem, Template
-from services.standards_catalog import load_catalog, standard_fields
+from services.standards_catalog import ISO_TYPES, load_catalog, standard_fields
 from utils import json_dumps, json_loads
 
 
@@ -54,6 +54,8 @@ def update_catalog(session):
             if code in existing:
                 existing[code].is_enabled = False
     seed_suites = {s['name']: s for s in SEED_DATA['templates']}
+    # The researched catalog only covers ISO. Laws, guidelines, frameworks and principles keep the suite mapping the seed defines.
+    non_iso = {code for (code,) in session.query(Standard.code).filter(Standard.source_type.notin_(ISO_TYPES))}
     for name, codes in catalog['suite_mappings'].items():
         suite = session.query(Template).filter_by(name=name).first()
         if suite is None:
@@ -67,7 +69,8 @@ def update_catalog(session):
             session.add(suite)
             stats['new_suites'] += 1
         current = json_loads(suite.applicable_framework_codes_json, default=[])
-        suite.applicable_framework_codes_json = json_dumps(list(dict.fromkeys(current + codes)))
+        seeded = [c for c in seed_suites.get(name, {}).get('applicable_framework_codes', []) if c in non_iso]
+        suite.applicable_framework_codes_json = json_dumps(list(dict.fromkeys(current + codes + seeded)))
         suite.is_enabled = True
     session.flush()
     return stats
