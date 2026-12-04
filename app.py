@@ -1,6 +1,8 @@
 import os
 import re
 import secrets
+from datetime import timezone
+from zoneinfo import ZoneInfo
 from flask import Flask, render_template, request, redirect, url_for, session, flash, send_file, jsonify, abort
 from werkzeug.security import generate_password_hash, check_password_hash
 from sqlalchemy import text
@@ -27,6 +29,7 @@ from services.thaid_service import (init_thaid, is_configured as thaid_is_config
 def create_app():
     app = Flask(__name__)
     app.config.from_object(Config)
+    ZoneInfo(app.config['APP_TIMEZONE'])  # a typo or missing tz data stops the app at start, not on the first page that shows a time
     db.init_app(app)
     init_thaid(app)
     app.register_blueprint(governance_bp)
@@ -63,6 +66,13 @@ def create_app():
             html = re.sub(r'(<form\b[^>]*\bmethod=["\']?post["\']?[^>]*>)', lambda m: m.group(1) + field, html, flags=re.I)
             response.set_data(html)
         return response
+
+    @app.template_filter('localtime')
+    def localtime(value, fmt='%Y-%m-%d %H:%M'):
+        """Show a stored UTC datetime in the pilot's time zone (APP_TIMEZONE, default Asia/Bangkok)."""
+        if not value:
+            return ''
+        return value.replace(tzinfo=timezone.utc).astimezone(ZoneInfo(app.config['APP_TIMEZONE'])).strftime(fmt)
 
     def write_log(action, target_type=None, target_id=None, detail=None):
         db.session.add(AuditLog(

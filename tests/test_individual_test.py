@@ -1,6 +1,9 @@
+import unittest
+from datetime import datetime
 from html import unescape
 from unittest.mock import patch
 
+from config import Config
 from extensions import db
 from models import CommitteeAssignment, DocumentCheck, Standard, StandardItem, Template
 from services.catalog_update import update_catalog
@@ -111,6 +114,17 @@ class IndividualTestTests(Base):
         check = DocumentCheck.query.order_by(DocumentCheck.id.desc()).first()
         self.assertEqual(check.assessment_use_case, '')
 
+    def test_recent_times_are_shown_in_the_local_time_zone(self):
+        self.post_upload(self.owner_client)
+        check = DocumentCheck.query.filter_by(assessment_use_case=PREFIX + 'ISO42001').one()
+        self.app.config['APP_TIMEZONE'] = 'Asia/Bangkok'  # not the machine's .env value
+        check.created_at = datetime(2026, 12, 4, 6, 20)  # stored as UTC
+        db.session.commit()
+        for path in ('/individual-test', '/individual-test/ISO42001'):
+            html = self.owner_client.get(path).get_data(as_text=True)
+            self.assertIn('2026-12-04 13:20', html, path)  # Asia/Bangkok is UTC+7
+            self.assertNotIn('2026-12-04 06:20', html, path)
+
     def test_result_page_has_back_link_instead_of_domain_review(self):
         self.post_upload(self.owner_client)
         check = DocumentCheck.query.filter_by(assessment_use_case=PREFIX + 'ISO42001').one()
@@ -119,3 +133,12 @@ class IndividualTestTests(Base):
         self.assertNotIn('Domain Evidence Review', html)
         recent = self.owner_client.get('/individual-test').get_data(as_text=True)
         self.assertIn(f'/check/{check.id}', recent)
+
+
+class TimeZoneSettingTests(unittest.TestCase):
+    def test_unknown_time_zone_stops_the_app_at_start(self):
+        from app import create_app
+        with patch.multiple(Config, SQLALCHEMY_DATABASE_URI='sqlite://', SQLALCHEMY_ENGINE_OPTIONS={},
+                            THAID_ENABLED=False, APP_TIMEZONE='Mars/Olympus'):
+            with self.assertRaises(KeyError):  # ZoneInfoNotFoundError is a KeyError
+                create_app()

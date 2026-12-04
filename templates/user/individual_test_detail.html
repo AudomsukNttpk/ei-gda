@@ -45,7 +45,7 @@
      <button type="submit" class="btn btn-primary it-submit"><i class="bi bi-check2-square me-2" aria-hidden="true"></i>เริ่มตรวจ</button>
     </form>
     {% else %}<p class="small-note ov-empty">การตรวจทำได้เฉพาะบัญชีผู้ใช้งาน ส่วนผู้ดูแลดูเกณฑ์และผลได้</p>{% endif %}
-    {% if recent %}<h3 class="it-sub">งานตรวจล่าสุดของมาตรฐานนี้</h3><ul class="it-recent">{% for c in recent %}<li><a href="{{ url_for('view_check', check_id=c.id) }}">{{ c.original_filename }}</a><small>{{ '%.1f'|format(c.compliance_score) ~ '%' if c.compliance_results_json else 'ยังไม่ตรวจ' }} · {{ c.created_at.strftime('%Y-%m-%d %H:%M') if c.created_at else '' }}</small></li>{% endfor %}</ul>{% endif %}
+    {% if recent %}<h3 class="it-sub">งานตรวจล่าสุดของมาตรฐานนี้</h3><ul class="it-recent">{% for c in recent %}<li><a href="{{ url_for('view_check', check_id=c.id) }}">{{ c.original_filename }}</a><small>{{ '%.1f'|format(c.compliance_score) ~ '%' if c.compliance_results_json else 'ยังไม่ตรวจ' }} · {{ c.created_at|localtime }}</small></li>{% endfor %}</ul>{% endif %}
    </aside>
   </div>
  </div>

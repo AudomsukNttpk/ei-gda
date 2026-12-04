@@ -29,7 +29,7 @@
    <section class="dc-panel ov-recent" aria-labelledby="it-recent">
     <div class="dc-bh ov-bh"><span class="dc-mark" aria-hidden="true"></span><h2 class="ov-h" id="it-recent">งานตรวจล่าสุด</h2></div>
     {% if recent %}<div class="table-scroll ov-table"><table class="table-clean"><thead><tr><th>มาตรฐาน</th><th>เอกสาร</th><th>ระดับ</th><th>คะแนน</th><th>วันที่</th></tr></thead><tbody>
-     {% for c in recent %}<tr><td><a href="{{ url_for('view_check', check_id=c.id) }}">{{ c.assessment_use_case[prefix|length:] }}</a></td><td>{{ c.original_filename }}</td><td>{{ (c.data_classification or '-')|capitalize }}</td><td>{{ '%.1f'|format(c.compliance_score) ~ '%' if c.compliance_results_json else 'ยังไม่ตรวจ' }}</td><td>{{ c.created_at.strftime('%Y-%m-%d %H:%M') if c.created_at else '' }}</td></tr>{% endfor %}
+     {% for c in recent %}<tr><td><a href="{{ url_for('view_check', check_id=c.id) }}">{{ c.assessment_use_case[prefix|length:] }}</a></td><td>{{ c.original_filename }}</td><td>{{ (c.data_classification or '-')|capitalize }}</td><td>{{ '%.1f'|format(c.compliance_score) ~ '%' if c.compliance_results_json else 'ยังไม่ตรวจ' }}</td><td>{{ c.created_at|localtime }}</td></tr>{% endfor %}
     </tbody></table></div>
     {% else %}<p class="small-note ov-empty">ยังไม่มีงานตรวจ เลือกมาตรฐานด้านบนเพื่อเริ่ม</p>{% endif %}
    </section>
