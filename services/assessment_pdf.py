@@ -119,7 +119,8 @@ def build_html(context, generated_at=None, demo=False):
         lines = []
         for req in row['requirements']:
             hits = ', '.join(f"{_wrap(e['filename'])}{' หน้า ' + str(e['page']) if e.get('page') else ''}" for e in req['evidence'][:3])
-            lines.append(f"<p>· {_wrap(req['title'])}: {hits or '<span class=\"bad\">ยังขาด</span>'}</p>")
+            hits = hits or '<span class="bad">ยังขาด</span>'  # kept out of the f-string: Python 3.11 rejects a backslash there
+            lines.append(f"<p>· {_wrap(req['title'])}: {hits}</p>")
         if lines:
             evidence_blocks.append(f"<h3>{_e(f.control_id)}</h3>" + ''.join(lines))
     out.append('</table>')
@@ -161,8 +162,8 @@ def render_pdf(html, title=''):
     doc = fitz.open(stream=buffer.getvalue(), filetype='pdf')
     for number, page in enumerate(doc, 1):
         page.insert_font(fontname='th', fontfile=str(FONT_DIR / 'Sarabun-Regular.ttf'))
-        page.insert_text((40, page.rect.height - 24), f'Ei-GDA · หน้า {number}/{doc.page_count}', fontsize=7.5, fontname='th', color=(0.4, 0.45, 0.5))
-    doc.set_metadata({'title': title, 'producer': 'Ei-GDA', 'creator': 'Ei-GDA'})
+        page.insert_text((40, page.rect.height - 24), f'EI-DA · หน้า {number}/{doc.page_count}', fontsize=7.5, fontname='th', color=(0.4, 0.45, 0.5))
+    doc.set_metadata({'title': title, 'producer': 'EI-DA', 'creator': 'EI-DA'})
     data = doc.tobytes(garbage=3, deflate=True)
     doc.close()
     return data

@@ -15,6 +15,7 @@ reproduce the V14 routing for those two cases, so earlier work keeps running the
 """
 from flask import current_app, has_request_context, session
 
+from config import Config
 from extensions import db
 
 DISCLOSURE_CLASSES = ('public', 'internal', 'restricted', 'secret')
@@ -39,6 +40,9 @@ DEFAULT_RULES = (
 
 
 def provider_for(classification):
+    # OPEN_USES_LOCAL_MODEL keeps Open documents on the internal model (no external service). Gate rules still apply.
+    if Config.OPEN_USES_LOCAL_MODEL:
+        return 'local_model'
     return 'gemini' if (classification or '').lower() == 'open' else 'local_model'
 
 

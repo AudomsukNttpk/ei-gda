@@ -1,5 +1,6 @@
 import unittest
 from unittest.mock import patch
+from config import Config
 import test_international_catalog as fixtures
 from extensions import db
 from models import DocumentCheck
@@ -41,3 +42,14 @@ class ProviderRoutingTests(unittest.TestCase):
         with patch('app.gemini_enabled',return_value=False), patch('app.score_with_gemini') as gemini, patch('app.score_with_local_model') as local:
             self.assertEqual(client.post(f'/check/{check.id}/run-compliance').status_code,302)
             gemini.assert_not_called();local.assert_not_called()
+
+    def test_open_uses_local_model_flag_keeps_open_documents_off_gemini(self):
+        client=self.app.test_client()
+        with client.session_transaction() as session:session.update(user_id=1,role='user')
+        check=DocumentCheck.query.first();check.data_classification='open';db.session.commit()
+        result={'all_items':[], 'per_standard':[], 'overall_percent':0,'maturity_level':'Initial'}
+        with patch.object(Config,'OPEN_USES_LOCAL_MODEL',True), patch('app.gemini_enabled',return_value=True), patch('app.local_model_enabled',return_value=True), patch('app.score_with_gemini') as gemini, patch('app.score_with_local_model') as local, patch('app.run_hybrid_compliance',return_value=result), patch('app.generate_system_report'):
+            local.return_value={'used':True}
+            self.assertEqual(client.post(f'/check/{check.id}/run-compliance').status_code,302)
+            local.assert_called_once();gemini.assert_not_called()
+            self.assertEqual(check.processing_provider,'local_model')

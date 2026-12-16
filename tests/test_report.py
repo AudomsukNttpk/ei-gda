@@ -32,11 +32,17 @@ class ReportTests(unittest.TestCase):
         response=self.client().get(f'/check/{check.id}')
         self.assertEqual(response.status_code,200)
         html=response.get_data(as_text=True)
-        for marker in ['report-results-json','ITEM42','Full evidence 42','report-context','reportChartView']:
+        for marker in ['report-results-json','ITEM42','report-context','reportChartView']:
             self.assertIn(marker,html)
         self.assertNotIn('<img src=x onerror=alert(1)>',html)
+        self.assertNotIn('Full evidence 42',html)  # the report page no longer ships source evidence
         check.compliance_results_json='[]';db.session.commit()
         self.assertEqual(self.client().get(f'/check/{check.id}').status_code,200)
+
+    def test_report_script_has_no_leftover_evidence_helper(self):
+        # The evidence helper was removed; a stray call made the whole item list throw in the browser.
+        with open('static/js/report.js', encoding='utf-8') as f:
+            self.assertNotIn('evidence(', f.read())
 
     def test_upload_requires_acknowledgment_matching_classification(self):
         client=self.client()

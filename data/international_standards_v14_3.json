@@ -3089,7 +3089,345 @@
       "status": "ประกาศใช้แล้ว",
       "scope_summary": "Establishing, implementing, maintaining and improving an AI management system.",
       "applicability": "Assess only where relevant to the selected AI system and organizational role.",
-      "items": []
+      "retires": [
+        "4.1",
+        "5.1",
+        "5.2",
+        "6.1",
+        "7.1",
+        "8.1",
+        "8.2",
+        "9.1",
+        "10.1"
+      ],
+      "items": [
+        {
+          "item_code": "EIGDA-ISO42001-01",
+          "category": "Context & Scope",
+          "title": "Define the AI context, interested parties and the scope of the AI management system",
+          "keywords": [
+            "aims scope",
+            "interested parties",
+            "organizational context",
+            "ขอบเขตระบบบริหารจัดการ ai",
+            "ผู้มีส่วนได้ส่วนเสีย"
+          ],
+          "evidence_expected": "AIMS scope statement and interested-party register",
+          "source_topic": "Context of the organization",
+          "source_url": "https://www.iso.org/standard/42001",
+          "basis": "public_scope_derived",
+          "normative_clause": null
+        },
+        {
+          "item_code": "EIGDA-ISO42001-02",
+          "category": "Leadership & AI Policy",
+          "title": "Top management approves an AI policy that fits the organization's objectives",
+          "keywords": [
+            "ai policy",
+            "management commitment",
+            "นโยบาย ai",
+            "ผู้บริหารระดับสูง"
+          ],
+          "evidence_expected": "Signed AI policy and management commitment record",
+          "source_topic": "Leadership and policy",
+          "source_url": "https://www.iso.org/standard/42001",
+          "basis": "public_scope_derived",
+          "normative_clause": null
+        },
+        {
+          "item_code": "EIGDA-ISO42001-03",
+          "category": "Roles & Authority",
+          "title": "Assign and communicate roles, responsibilities and authority for the AI management system",
+          "keywords": [
+            "roles and responsibilities",
+            "decision authority",
+            "responsibility matrix",
+            "บทบาทหน้าที่"
+          ],
+          "evidence_expected": "RACI or role charter for AI governance",
+          "source_topic": "Organizational roles",
+          "source_url": "https://www.iso.org/standard/42001",
+          "basis": "public_scope_derived",
+          "normative_clause": null
+        },
+        {
+          "item_code": "EIGDA-ISO42001-04",
+          "category": "Risk Management",
+          "title": "Operate a repeatable process to assess and treat AI risks",
+          "keywords": [
+            "risk assessment",
+            "risk treatment",
+            "risk criteria",
+            "การประเมินความเสี่ยง"
+          ],
+          "evidence_expected": "AI risk register and treatment plan",
+          "source_topic": "Planning: risks and opportunities",
+          "source_url": "https://www.iso.org/standard/42001",
+          "basis": "public_scope_derived",
+          "normative_clause": null
+        },
+        {
+          "item_code": "EIGDA-ISO42001-05",
+          "category": "Impact Assessment",
+          "title": "Assess how each AI system can affect individuals and society",
+          "keywords": [
+            "impact assessment",
+            "affected individuals",
+            "societal impact",
+            "การประเมินผลกระทบ"
+          ],
+          "evidence_expected": "AI system impact assessment report",
+          "source_topic": "AI system impact assessment",
+          "source_url": "https://www.iso.org/standard/42001",
+          "basis": "public_scope_derived",
+          "normative_clause": null
+        },
+        {
+          "item_code": "EIGDA-ISO42001-06",
+          "category": "Objectives",
+          "title": "Set measurable AI objectives with plans to reach them",
+          "keywords": [
+            "ai objectives",
+            "measurable",
+            "key performance indicators",
+            "วัตถุประสงค์ด้าน ai"
+          ],
+          "evidence_expected": "AI objectives with owners, targets and dates",
+          "source_topic": "Planning: objectives",
+          "source_url": "https://www.iso.org/standard/42001",
+          "basis": "public_scope_derived",
+          "normative_clause": null
+        },
+        {
+          "item_code": "EIGDA-ISO42001-07",
+          "category": "Support & Competence",
+          "title": "Provide the resources, competence and awareness needed to run AI systems",
+          "keywords": [
+            "competence",
+            "training",
+            "awareness",
+            "resources",
+            "สมรรถนะ",
+            "การอบรม"
+          ],
+          "evidence_expected": "Training records and competence matrix",
+          "source_topic": "Support",
+          "source_url": "https://www.iso.org/standard/42001",
+          "basis": "public_scope_derived",
+          "normative_clause": null
+        },
+        {
+          "item_code": "EIGDA-ISO42001-08",
+          "category": "Documented Information",
+          "title": "Control the documents and records of the AI management system",
+          "keywords": [
+            "documented information",
+            "document control",
+            "version control",
+            "การควบคุมเอกสาร"
+          ],
+          "evidence_expected": "Document control procedure and register",
+          "source_topic": "Documented information",
+          "source_url": "https://www.iso.org/standard/42001",
+          "basis": "public_scope_derived",
+          "normative_clause": null
+        },
+        {
+          "item_code": "EIGDA-ISO42001-09",
+          "category": "Operational Control",
+          "title": "Plan, run and control the processes that deliver AI systems, including change control",
+          "keywords": [
+            "operational control",
+            "change management",
+            "process control",
+            "การควบคุมการปฏิบัติงาน"
+          ],
+          "evidence_expected": "Operating procedures and change log",
+          "source_topic": "Operation",
+          "source_url": "https://www.iso.org/standard/42001",
+          "basis": "public_scope_derived",
+          "normative_clause": null
+        },
+        {
+          "item_code": "EIGDA-ISO42001-10",
+          "category": "Performance Evaluation",
+          "title": "Monitor, measure and audit the AI management system on a schedule",
+          "keywords": [
+            "internal audit",
+            "monitoring",
+            "measurement",
+            "การตรวจสอบภายใน"
+          ],
+          "evidence_expected": "Internal audit plan and monitoring results",
+          "source_topic": "Performance evaluation",
+          "source_url": "https://www.iso.org/standard/42001",
+          "basis": "public_scope_derived",
+          "normative_clause": null
+        },
+        {
+          "item_code": "EIGDA-ISO42001-11",
+          "category": "Management Review",
+          "title": "Hold management reviews of the AI management system and record decisions",
+          "keywords": [
+            "management review",
+            "review inputs",
+            "ทบทวนโดยฝ่ายบริหาร"
+          ],
+          "evidence_expected": "Management review minutes",
+          "source_topic": "Management review",
+          "source_url": "https://www.iso.org/standard/42001",
+          "basis": "public_scope_derived",
+          "normative_clause": null
+        },
+        {
+          "item_code": "EIGDA-ISO42001-12",
+          "category": "Continual Improvement",
+          "title": "Handle nonconformities with corrective action and improve continually",
+          "keywords": [
+            "nonconformity",
+            "corrective action",
+            "continual improvement",
+            "การปรับปรุงอย่างต่อเนื่อง"
+          ],
+          "evidence_expected": "Corrective action log",
+          "source_topic": "Improvement",
+          "source_url": "https://www.iso.org/standard/42001",
+          "basis": "public_scope_derived",
+          "normative_clause": null
+        },
+        {
+          "item_code": "EIGDA-ISO42001-13",
+          "category": "Policies for AI",
+          "title": "Keep a set of AI policies and review them at planned intervals",
+          "keywords": [
+            "ai policies",
+            "policy review",
+            "alignment with other policies",
+            "นโยบายที่เกี่ยวข้อง"
+          ],
+          "evidence_expected": "AI policy set with review dates",
+          "source_topic": "Controls: policies related to AI",
+          "source_url": "https://www.iso.org/standard/42001",
+          "basis": "public_scope_derived",
+          "normative_clause": null
+        },
+        {
+          "item_code": "EIGDA-ISO42001-14",
+          "category": "Internal Organization",
+          "title": "Define AI accountability and a way to report concerns",
+          "keywords": [
+            "reporting concerns",
+            "ai accountability",
+            "whistleblowing",
+            "การรายงานข้อกังวล"
+          ],
+          "evidence_expected": "Accountability matrix and concern-reporting channel",
+          "source_topic": "Controls: internal organization",
+          "source_url": "https://www.iso.org/standard/42001",
+          "basis": "public_scope_derived",
+          "normative_clause": null
+        },
+        {
+          "item_code": "EIGDA-ISO42001-15",
+          "category": "Resources for AI Systems",
+          "title": "Identify the data, tooling, compute and human resources each AI system needs",
+          "keywords": [
+            "system resources",
+            "data resources",
+            "tooling",
+            "compute resources",
+            "ทรัพยากรระบบ ai"
+          ],
+          "evidence_expected": "Resource inventory per AI system",
+          "source_topic": "Controls: resources for AI systems",
+          "source_url": "https://www.iso.org/standard/42001",
+          "basis": "public_scope_derived",
+          "normative_clause": null
+        },
+        {
+          "item_code": "EIGDA-ISO42001-16",
+          "category": "AI System Lifecycle",
+          "title": "Apply responsible design, verification, deployment and operation across the lifecycle",
+          "keywords": [
+            "design and development",
+            "verification and validation",
+            "deployment",
+            "operation and monitoring",
+            "วงจรชีวิตระบบ ai"
+          ],
+          "evidence_expected": "Lifecycle procedure and release checklist",
+          "source_topic": "Controls: AI system life cycle",
+          "source_url": "https://www.iso.org/standard/42001",
+          "basis": "public_scope_derived",
+          "normative_clause": null
+        },
+        {
+          "item_code": "EIGDA-ISO42001-17",
+          "category": "Data for AI Systems",
+          "title": "Record data provenance, quality and preparation for each AI system",
+          "keywords": [
+            "data provenance",
+            "data quality",
+            "data preparation",
+            "แหล่งที่มาของข้อมูล",
+            "คุณภาพข้อมูล"
+          ],
+          "evidence_expected": "Data provenance and quality records",
+          "source_topic": "Controls: data for AI systems",
+          "source_url": "https://www.iso.org/standard/42001",
+          "basis": "public_scope_derived",
+          "normative_clause": null
+        },
+        {
+          "item_code": "EIGDA-ISO42001-18",
+          "category": "Information for Interested Parties",
+          "title": "Give users and others the information they need, including incident communication",
+          "keywords": [
+            "user documentation",
+            "external reporting",
+            "incident communication",
+            "การสื่อสารกับผู้ใช้"
+          ],
+          "evidence_expected": "User guide and incident communication plan",
+          "source_topic": "Controls: information for interested parties",
+          "source_url": "https://www.iso.org/standard/42001",
+          "basis": "public_scope_derived",
+          "normative_clause": null
+        },
+        {
+          "item_code": "EIGDA-ISO42001-19",
+          "category": "Use of AI Systems",
+          "title": "Define intended use and human oversight for each AI system",
+          "keywords": [
+            "intended use",
+            "responsible use",
+            "human oversight",
+            "การใช้งานตามวัตถุประสงค์"
+          ],
+          "evidence_expected": "Intended-use statement and oversight procedure",
+          "source_topic": "Controls: use of AI systems",
+          "source_url": "https://www.iso.org/standard/42001",
+          "basis": "public_scope_derived",
+          "normative_clause": null
+        },
+        {
+          "item_code": "EIGDA-ISO42001-20",
+          "category": "Third Parties",
+          "title": "Split responsibilities with suppliers and customers and check suppliers",
+          "keywords": [
+            "third party",
+            "supplier",
+            "customer",
+            "allocation of responsibilities",
+            "ผู้ให้บริการภายนอก"
+          ],
+          "evidence_expected": "Supplier assessment and responsibility agreement",
+          "source_topic": "Controls: third-party and customer relationships",
+          "source_url": "https://www.iso.org/standard/42001",
+          "basis": "public_scope_derived",
+          "normative_clause": null
+        }
+      ]
     },
     {
       "code": "ISO27001",

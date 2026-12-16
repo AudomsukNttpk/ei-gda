@@ -5,7 +5,6 @@
   const esc = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
   const score = item => item.score !== null && item.score !== undefined && item.score !== '' && Number.isFinite(Number(item.score)) && Number(item.score) >= 0 && Number(item.score) <= 5 ? Number(item.score) : null;
   const reference = item => item.standard || item.standard_code || 'OTHER';
-  const evidence = item => Array.isArray(item.evidence) ? item.evidence : [];
   const rows = JSON.parse($('report-results-json').textContent).map((item,index) => ({...item,index}));
   const colors = ['#c24145','#e27925','#b89116','#258bb4','#4265cf','#16856e'];
   const color = value => value === null ? '#94a3b8' : colors[Math.floor(value)];
@@ -32,17 +31,17 @@
   });
   const known = new Set([...$('reportReference').options].map(option=>option.value));
   rows.forEach(item => { if (!known.has(reference(item))) { const option = new Option(reference(item), reference(item)); $('reportReference').add(option); known.add(reference(item)); } });
-  const searchable = item => [reference(item), item.item_code,item.title,item.category,item.reason,item.gap,item.recommendation,item.maturity,...evidence(item).flatMap(e=>[e.filename,e.snippet])].join(' ').toLocaleLowerCase();
+  const searchable = item => [reference(item), item.item_code,item.title,item.category,item.reason,item.gap,item.recommendation,item.maturity].join(' ').toLocaleLowerCase();
   function filtered() {
     const query = $('reportSearch').value.trim().toLocaleLowerCase(), ref = $('reportReference').value, filter = $('reportScore').value;
     return rows.filter(item => (!query || searchable(item).includes(query)) && (!ref || reference(item) === ref) && (!category || (item.category || 'Other') === category) &&
-      (!filter || (filter === 'low' ? score(item) !== null && score(item) < 3 : filter === 'missing' ? !evidence(item).length : filter === 'unscored' ? score(item) === null : score(item) !== null && Math.floor(score(item)) === Number(filter))));
+      (!filter || (filter === 'low' ? score(item) !== null && score(item) < 3 : filter === 'unscored' ? score(item) === null : score(item) !== null && Math.floor(score(item)) === Number(filter))));
   }
   function detail(item) {
     const panel = $('reportItemDetail');
     if (!item) { panel.innerHTML = '<div class="report-empty"><i class="bi bi-search"></i><h3>ไม่พบรายการ</h3><p>ลองเปลี่ยนคำค้นหาหรือล้างตัวกรอง</p></div>'; return; }
     const s = score(item);
-    panel.innerHTML = `<div class="report-detail-top"><span class="data-chip">${esc(reference(item))}</span><span class="report-score" style="--score-color:${color(s)}">${s ?? '—'} / 5</span></div><h2>${esc(item.item_code)} · ${esc(item.title)}</h2><p class="text-secondary">${esc(item.category || 'Other')} · ${esc(item.maturity || 'ยังไม่มีระดับ Maturity')}</p><section><h3>Assessment reason</h3><p>${esc(item.reason || '—')}</p></section><div class="report-gap-grid"><section><h3>Gap</h3><p>${esc(item.gap || '—')}</p></section><section><h3>Recommendation</h3><p>${esc(item.recommendation || '—')}</p></section></div><section><h3>Traceable evidence <span class="data-chip">${evidence(item).length}</span></h3>${evidence(item).map(e => `<div class="report-evidence"><strong>${esc(e.filename || 'Source PDF')} · p.${esc(e.page ?? '—')}</strong><p>${esc(e.snippet || '—')}</p>${Number.isInteger(Number(e.file_id)) && Number(e.file_id)>0 ? `<a class="btn btn-sm btn-outline-primary" target="_blank" rel="noopener" href="/check/${Number(root.dataset.checkId)}/source/${Number(e.file_id)}#page=${Math.max(1,Number(e.page)||1)}">เปิดหน้าหลักฐาน ↗</a>` : ''}</div>`).join('') || '<p>ไม่พบหลักฐานระดับหน้าเอกสารสำหรับรายการนี้</p>'}</section>`;
+    panel.innerHTML = `<div class="report-detail-top"><span class="data-chip">${esc(reference(item))}</span><span class="report-score" style="--score-color:${color(s)}">${s ?? '—'} / 5</span></div><h2>${esc(item.item_code)} · ${esc(item.title)}</h2><p class="text-secondary">${esc(item.category || 'Other')} · ${esc(item.maturity || 'ยังไม่มีระดับ Maturity')}</p><section><h3>Assessment reason</h3><p>${esc(item.reason || '—')}</p></section><div class="report-gap-grid"><section><h3>Gap</h3><p>${esc(item.gap || '—')}</p></section><section><h3>Recommendation</h3><p>${esc(item.recommendation || '—')}</p></section></div>${(item.committee||[]).length ? `<section><h3>Committee</h3>${item.committee.map(c=>`<div class="report-evidence"><strong>${esc(c.name)} · ${esc(c.score)} / 5</strong><p>${esc(c.comment || 'ไม่มีคอมเมนต์')}</p></div>`).join('')}</section>` : ''}`;
     panel.scrollTop = 0;
   }
   function renderItems() {
@@ -50,7 +49,7 @@
     page = Math.min(page,pages-1);
     const visible = list.slice(page*pageSize,(page+1)*pageSize);
     if (!visible.some(item=>item.index === active)) active = visible[0]?.index ?? null;
-    $('reportItemList').innerHTML = visible.map(item=>`<button type="button" class="report-item ${item.index === active ? 'selected' : ''}" data-item-index="${item.index}" aria-pressed="${item.index === active}"><span><small>${esc(reference(item))} · ${esc(item.item_code)}</small><strong>${esc(item.title || 'Untitled item')}</strong><small>${evidence(item).length} evidence · ${esc(item.maturity || '—')}</small></span><span class="report-score" style="--score-color:${color(score(item))}">${score(item) ?? '—'}<small>/5</small></span></button>`).join('') || '<p class="report-empty">ไม่มีรายการตรงกับตัวกรอง</p>';
+    $('reportItemList').innerHTML = visible.map(item=>`<button type="button" class="report-item ${item.index === active ? 'selected' : ''}" data-item-index="${item.index}" aria-pressed="${item.index === active}"><span><small>${esc(reference(item))} · ${esc(item.item_code)}</small><strong>${esc(item.title || 'Untitled item')}</strong><small>${esc(item.maturity || '—')}</small></span><span class="report-score" style="--score-color:${color(score(item))}">${score(item) ?? '—'}<small>/5</small></span></button>`).join('') || '<p class="report-empty">ไม่มีรายการตรงกับตัวกรอง</p>';
     $('reportPageStatus').textContent = `${list.length ? page*pageSize+1 : 0}–${Math.min((page+1)*pageSize,list.length)} / ${list.length} รายการ${category ? ' · หมวด: '+category : ''}`;
     $('reportPrev').disabled = page === 0; $('reportNext').disabled = page >= pages-1;
     detail(rows.find(item=>item.index === active));
@@ -61,8 +60,8 @@
   $('reportReset').addEventListener('click',()=>{reset();renderItems();});
   $('reportPrev').addEventListener('click',()=>{page--;renderItems();});
   $('reportNext').addEventListener('click',()=>{page++;renderItems();});
-  const valid = rows.filter(item=>score(item)!==null), traced=rows.filter(item=>evidence(item).length).length, low=valid.filter(item=>score(item)<3).length;
-  $('reportInsights').innerHTML = `<div><small>ITEMS ASSESSED</small><strong>${rows.length}</strong><span>${valid.length} รายการมีคะแนน</span></div><button type="button" data-insight="low"><small>FOCUS NEXT</small><strong>${low}</strong><span>คะแนนต่ำกว่า 3 · ดูรายการ →</span></button><button type="button" data-insight="missing"><small>EVIDENCE COVERAGE</small><strong>${rows.length ? Math.round(traced/rows.length*100)+'%' : '—'}</strong><span>${traced}/${rows.length} รายการมีหลักฐาน · ดูที่ยังไม่มี →</span></button>`;
+  const valid = rows.filter(item=>score(item)!==null), low=valid.filter(item=>score(item)<3).length;
+  $('reportInsights').innerHTML = `<div><small>ITEMS ASSESSED</small><strong>${rows.length}</strong><span>${valid.length} รายการมีคะแนน</span></div><button type="button" data-insight="low"><small>FOCUS NEXT</small><strong>${low}</strong><span>คะแนนต่ำกว่า 3 · ดูรายการ →</span></button>`;
   $('reportInsights').addEventListener('click',event=>{const button=event.target.closest('[data-insight]');if(button){reset();$('reportScore').value=button.dataset.insight;renderItems();tab('items');$('tab-items').focus();}});
   let chartEntries=[];
   function chart() {

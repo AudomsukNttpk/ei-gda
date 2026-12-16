@@ -21,8 +21,9 @@ def main():
     args = parser.parse_args()
     app = Flask(__name__)
     app.config.from_object(Config)
-    app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {
-        **app.config['SQLALCHEMY_ENGINE_OPTIONS'], 'connect_args': {'connect_timeout': 5}}
+    if not app.config['SQLALCHEMY_DATABASE_URI'].startswith('sqlite'):  # connect_timeout is a MySQL driver option; SQLite rejects it
+        app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {
+            **app.config['SQLALCHEMY_ENGINE_OPTIONS'], 'connect_args': {'connect_timeout': 5}}
     db.init_app(app)
     catalog = load_catalog()
     with app.app_context():

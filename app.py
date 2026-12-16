@@ -1,7 +1,9 @@
 import os
 import re
 import secrets
-from flask import Flask, render_template, request, redirect, url_for, session, flash, send_file, jsonify
+from datetime import timezone
+from zoneinfo import ZoneInfo
+from flask import Flask, render_template, request, redirect, url_for, session, flash, send_file, jsonify, abort
 from werkzeug.security import generate_password_hash, check_password_hash
 from sqlalchemy import text
 from config import Config, assert_safe_runtime
@@ -13,9 +15,12 @@ from services.pdf_service import extract_text_from_pdf, extract_pages_from_pdf, 
 from services.kg_service import build_knowledge_graph, retrieve_relevant_items
 from services.local_model_service import score_with_local_model, local_model_enabled
 from services.gemini_service import score_with_gemini, gemini_enabled
+from services.standards_catalog import KIND_LABELS, reference_kind
+from services.domain_catalog import CORE_SUITES
 from services.scoring_service import run_hybrid_compliance, build_evidence_map
 from services.standards_catalog import load_catalog, standard_metadata, item_metadata
 from services.report_service import generate_system_report, generate_committee_report
+from services.committee_feedback import committee_feedback, review_changes
 from governance_routes import bp as governance_bp
 from pilot_routes import bp as pilot_bp
 from services import access_policy as ap
@@ -27,6 +32,7 @@ from services.thaid_service import (init_thaid, is_configured as thaid_is_config
 def create_app():
     app = Flask(__name__)
     app.config.from_object(Config)
+    ZoneInfo(app.config['APP_TIMEZONE'])  # a typo or missing tz data stops the app at start, not on the first page that shows a time
     db.init_app(app)
     init_thaid(app)
     app.register_blueprint(governance_bp)
@@ -64,6 +70,13 @@ def create_app():
             response.set_data(html)
         return response
 
+    @app.template_filter('localtime')
+    def localtime(value, fmt='%Y-%m-%d %H:%M'):
+        """Show a stored UTC datetime in the pilot's time zone (APP_TIMEZONE, default Asia/Bangkok)."""
+        if not value:
+            return ''
+        return value.replace(tzinfo=timezone.utc).astimezone(ZoneInfo(app.config['APP_TIMEZONE'])).strftime(fmt)
+
     def write_log(action, target_type=None, target_id=None, detail=None):
         db.session.add(AuditLog(
             user_id=session.get('user_id'), actor_email=session.get('email'), action=action,
@@ -74,7 +87,7 @@ def create_app():
 
     @app.context_processor
     def inject_globals():
-        return {'session': session, 'gemini_enabled': gemini_enabled(), 'local_model_enabled': local_model_enabled(), 'thaid_enabled': thaid_is_configured(), 'platform_name': 'Ei-GDA', 'domain_packs': list_packs()}
+        return {'session': session, 'gemini_enabled': gemini_enabled(), 'local_model_enabled': local_model_enabled(), 'thaid_enabled': thaid_is_configured(), 'platform_name': 'EI-DA', 'domain_packs': list_packs()}
 
     def redirect_by_role():
         return redirect(url_for('gov.overview'))
@@ -116,6 +129,8 @@ def create_app():
 
     @app.route('/register', methods=['GET', 'POST'])
     def register():
+        if request.method == 'GET' and session.get('user_id'):
+            return redirect_by_role()  # a signed-in user would otherwise see this form inside the app shell
         if request.method == 'POST':
             full_name = request.form.get('full_name', '').strip()
             email = request.form.get('email', '').strip().lower()
@@ -140,6 +155,8 @@ def create_app():
 
     @app.route('/login', methods=['GET', 'POST'])
     def login():
+        if request.method == 'GET' and session.get('user_id'):
+            return redirect_by_role()  # same as the ThaiD entry; POST still works so a user can switch accounts
         if request.method == 'POST':
             username_or_email = request.form.get('username_or_email', '').strip()
             password = request.form.get('password', '').strip()
@@ -450,9 +467,66 @@ def create_app():
         return render_template('user/test_suite_tree.html',
                                suite_tree=build_suite_tree(expected_evidence_for_item))
 
+    # shortcut: individual tests are marked in the existing assessment_use_case column (shown as-is in the check banner); add a real column if more kinds appear
+    INDIVIDUAL_PREFIX = 'Individual Test: '
+
+    def individual_catalog():
+        """Test Suites in order, each with its enabled standards and how many enabled test cases each has."""
+        suites = Template.query.filter_by(is_enabled=True).order_by(Template.display_order, Template.name, Template.id).all()
+        mapped = {suite.id: json_loads(suite.applicable_framework_codes_json, default=[]) for suite in suites}
+        codes = {code for values in mapped.values() for code in values}
+        standards = {s.code: s for s in Standard.query.filter(Standard.is_enabled.is_(True), Standard.code.in_(codes)).all()} if codes else {}
+        counts = dict(db.session.query(StandardItem.standard_id, db.func.count(StandardItem.id)).filter(
+            StandardItem.is_enabled.is_(True), StandardItem.standard_id.in_([s.id for s in standards.values()])).group_by(StandardItem.standard_id).all()) if standards else {}
+        codes_by_name = {name: code for code, name in CORE_SUITES}
+        return [{'suite': suite, 'code': codes_by_name.get(suite.name, f'TS{n:02d}'), 'standards': [{'standard': standards[code], 'count': counts.get(standards[code].id, 0),
+                                                         'kind': reference_kind(standards[code].source_type)}
+                                                        for code in mapped[suite.id] if code in standards]}
+                for n, suite in enumerate(suites, 1)]
+
+    @app.route('/individual-test')
+    @login_required()
+    def individual_test():
+        if session.get('role') not in ('user', 'admin'):
+            return 'Access denied', 403
+        recent = [c for c in DocumentCheck.query.filter(DocumentCheck.user_id == session['user_id'],
+                                                        DocumentCheck.assessment_use_case.like(INDIVIDUAL_PREFIX + '%'))
+                  .order_by(DocumentCheck.created_at.desc()).limit(20).all() if ap.VIEW in ap.check_permissions(c)]
+        catalog = individual_catalog()
+        kind = request.args.get('type') if request.args.get('type') in KIND_LABELS else 'standard'
+        tabs = [{'key': key, 'label': label, 'count': len({r['standard'].id for g in catalog for r in g['standards'] if r['kind'] == key})}
+                for key, label in KIND_LABELS.items()]
+        groups = [dict(g, standards=[r for r in g['standards'] if r['kind'] == kind]) for g in catalog]
+        return render_template('user/individual_test.html', groups=[g for g in groups if g['standards']], tabs=tabs, kind=kind,
+                               recent=recent, prefix=INDIVIDUAL_PREFIX)
+
+    @app.route('/individual-test/<code>')
+    @login_required()
+    def individual_test_detail(code):
+        if session.get('role') not in ('user', 'admin'):
+            return 'Access denied', 403
+        matches = [(g['suite'], row) for g in individual_catalog() for row in g['standards'] if row['standard'].code == code]
+        if not matches:
+            abort(404)
+        # A law can sit in several suites; ?suite= keeps the suite the user came from.
+        suite, row = next((m for m in matches if m[0].id == request.args.get('suite', type=int)), matches[0])
+        categories = {}
+        for item in StandardItem.query.filter_by(standard_id=row['standard'].id, is_enabled=True).order_by(StandardItem.order_index.asc(), StandardItem.id.asc()).all():
+            categories.setdefault(item.category or 'Other', []).append({'item': item, 'evidence': expected_evidence_for_item(item)})
+        recent = [c for c in DocumentCheck.query.filter(DocumentCheck.user_id == session['user_id'],
+                                                        DocumentCheck.assessment_use_case == INDIVIDUAL_PREFIX + code)
+                  .order_by(DocumentCheck.created_at.desc()).limit(10).all() if ap.VIEW in ap.check_permissions(c)]
+        derived = any(r['item'].item_code.startswith('EIGDA-') for rows in categories.values() for r in rows)
+        return render_template('user/individual_test_detail.html', suite=suite, standard=row['standard'], count=row['count'],
+                               categories=categories, recent=recent, can_upload=session.get('role') == 'user', derived=derived, kind=row['kind'])
+
     @app.route('/upload', methods=['POST'])
     @login_required(role='user')
     def upload_document():
+        individual = request.form.get('individual_test') == '1'
+        return_to = request.form.get('return_to', '')
+        # Only individual-test pages may ask to be returned to; anything else goes to the old dashboard.
+        back = return_to if individual and return_to.startswith('/individual-test/') else url_for('dashboard')
         files = [f for f in request.files.getlist('pdf_files') if f and f.filename]
         test_suite_id = request.form.get('test_suite_id', type=int)
         selected_standard_ids = request.form.getlist('standard_ids')
@@ -467,29 +541,31 @@ def create_app():
             flash('Invalid organization subtype.', 'danger')
             return redirect(url_for('gov.domain_detail', slug=domain_slug))
         assessment_use_case = request.form.get('assessment_use_case', '').strip()[:255]
+        if not individual and assessment_use_case.startswith(INDIVIDUAL_PREFIX):
+            assessment_use_case = ''  # the prefix is reserved for checks started from Individual Test
         if data_classification not in ('open', 'confidential'):
             flash('Please select the document confidentiality level before uploading.', 'warning')
-            return redirect(url_for('dashboard'))
+            return redirect(back)
         if request.form.get('classification_acknowledged') != data_classification:
             flash('กรุณาเลือกระดับเอกสารและกดรับทราบก่อนเริ่มประเมิน', 'warning')
-            return redirect(url_for('dashboard'))
+            return redirect(back)
         if not files:
             flash('Please select at least one PDF file.', 'warning')
-            return redirect(url_for('dashboard'))
+            return redirect(back)
         if any(not f.filename.lower().endswith('.pdf') for f in files):
             flash('All uploaded files must be PDF documents.', 'warning')
-            return redirect(url_for('dashboard'))
+            return redirect(back)
         for f in files:
             problems = inspect_pdf(f.stream, app.config.get('MAX_PDF_PAGES', 400))
             if problems:
                 flash(f'{f.filename}: ' + ' · '.join(problems), 'warning')
-                return redirect(url_for('dashboard'))
+                return redirect(back)
         if not test_suite_id:
             flash('Please select a Test Suite.', 'warning')
-            return redirect(url_for('dashboard'))
+            return redirect(back)
         if not selected_standard_ids:
             flash('Please select at least one standard, law, framework, or guideline.', 'warning')
-            return redirect(url_for('dashboard'))
+            return redirect(back)
 
         test_suite = Template.query.get_or_404(test_suite_id)
         allowed_codes = set(json_loads(test_suite.applicable_framework_codes_json, default=[]))
@@ -497,15 +573,23 @@ def create_app():
             selected_ids_int = [int(x) for x in selected_standard_ids]
         except (TypeError, ValueError):
             flash('Invalid framework selection.', 'danger')
-            return redirect(url_for('dashboard'))
+            return redirect(back)
         selected_frameworks = Standard.query.filter(Standard.id.in_(selected_ids_int), Standard.is_enabled == True).all()
         selected_codes = {x.code for x in selected_frameworks}
         if len(selected_frameworks) != len(set(selected_ids_int)):
             flash('One or more selected frameworks are invalid or disabled.', 'danger')
-            return redirect(url_for('dashboard'))
+            return redirect(back)
         if allowed_codes and not selected_codes.issubset(allowed_codes):
             flash('One or more selected standards/laws are not applicable to the selected Test Suite.', 'danger')
-            return redirect(url_for('dashboard'))
+            return redirect(back)
+        if individual:
+            if len(selected_frameworks) != 1:
+                flash('Individual Test ตรวจได้ครั้งละหนึ่งมาตรฐาน', 'warning')
+                return redirect(back)
+            if not StandardItem.query.filter_by(standard_id=selected_frameworks[0].id, is_enabled=True).first():
+                flash('มาตรฐานนี้ยังไม่มีเกณฑ์ตรวจ', 'warning')
+                return redirect(back)
+            assessment_use_case = INDIVIDUAL_PREFIX + selected_frameworks[0].code
 
         # Create the assessment first, then attach multiple source PDFs.
         check = DocumentCheck(
@@ -582,7 +666,11 @@ def create_app():
         selected_standards = Standard.query.filter(Standard.id.in_(selected_ids)).all() if selected_ids else []
         committee_assignments = CommitteeAssignment.query.filter_by(check_id=check.id).all() if session['role'] == 'admin' else []
         committee_review = CommitteeReview.query.filter_by(check_id=check.id, committee_user_id=session.get('user_id')).first() if session['role'] == 'committee' else None
-        committee_reviews = CommitteeReview.query.filter_by(check_id=check.id).order_by(CommitteeReview.updated_at.desc()).all()
+        committee_reviews, committee_by_item, _ = committee_feedback(check, ap.check_permissions(check))
+        committee_reviews = committee_reviews[::-1]  # committee_feedback returns oldest first; the status card lists newest first
+        for item in compliance_results:
+            item['committee'] = committee_by_item.get(str(item.get('item_code')), [])
+            item.pop('evidence', None)  # this page shows committee comments, not source evidence
         framework_by_code = {x.code: x for x in selected_standards}
         grouped_assessment = {}
         for item in compliance_results:
@@ -613,12 +701,18 @@ def create_app():
             analysis_text = check.extracted_text or ''
         retrieved_items = retrieve_relevant_items(graph, analysis_text, top_k=50)
         evidence_map = build_evidence_map(source_files, graph, json_loads) if source_files else {}
+        linked = ap.assessment_for_check(check)
+        if linked is not None:
+            # A check that belongs to a domain assessment follows the same classification rule as the domain run.
+            from services.classification import ensure_classification
+            if ensure_classification(linked):
+                db.session.commit()
         classification = (check.data_classification or 'open').lower()
         if classification not in ('open', 'confidential'):
             flash('Invalid document classification. Assessment was not sent.', 'danger')
             return redirect(url_for('view_check', check_id=check.id))
-        is_open = classification == 'open'
-        provider = 'gemini' if is_open else 'local_model'
+        provider = model_gate.provider_for(classification)
+        is_open = provider == 'gemini'
         enabled = gemini_enabled if is_open else local_model_enabled
         scorer = score_with_gemini if is_open else score_with_local_model
         if not enabled():
@@ -676,30 +770,13 @@ def create_app():
     @login_required()
     def assessment_comparison(check_id):
         check = DocumentCheck.query.get_or_404(check_id)
-        if ap.VIEW not in ap.check_permissions(check):
+        perms = ap.check_permissions(check)
+        if ap.VIEW not in perms and ap.VIEW_REVIEW not in perms:
             return denied('document_check', check.id, ap.VIEW)
+        can_view_result = ap.VIEW in perms  # Admin sees committee scores and comments, not the system result page
 
         system_items = json_loads(check.compliance_results_json, default=[])
-        system_by_code = {str(x.get('item_code')): x for x in system_items if x.get('item_code')}
-        reviews = CommitteeReview.query.filter_by(check_id=check.id).order_by(CommitteeReview.updated_at.asc()).all()
-        review_rows = []
-        committee_by_item = {}
-        for review in reviews:
-            scores = json_loads(review.scores_json, default={})
-            review_rows.append({'review': review, 'scores': scores})
-            for payload in scores.values():
-                code = str(payload.get('item_code') or '')
-                if not code:
-                    continue
-                try:
-                    sc = float(payload.get('score', 0))
-                except Exception:
-                    sc = 0.0
-                committee_by_item.setdefault(code, []).append({
-                    'score': sc,
-                    'comment': payload.get('comment', ''),
-                    'committee_name': review.committee.full_name if review.committee else 'Committee'
-                })
+        reviews, committee_by_item, waiting = committee_feedback(check, perms)
 
         comparison_rows = []
         for sys_item in system_items:
@@ -718,13 +795,16 @@ def create_app():
                 'committee_avg': committee_avg,
                 'delta': round(committee_avg - system_score, 2) if committee_avg is not None else None,
                 'committee_entries': committee_entries,
-                'system_reason': sys_item.get('reason', ''),
-                'system_gap': sys_item.get('gap', ''),
-                'system_recommendation': sys_item.get('recommendation', ''),
-                'evidence': sys_item.get('evidence', []),
             })
-        return render_template('user/comparison.html', check=check, system_items=system_items,
-                               reviews=reviews, review_rows=review_rows, comparison_rows=comparison_rows)
+        # Items the committee commented on that the system never scored still belong on the page.
+        listed = {r['item_code'] for r in comparison_rows}
+        for code, entries in committee_by_item.items():
+            if code not in listed:
+                avg = round(sum(x['score'] for x in entries) / len(entries), 2)
+                comparison_rows.append({'item_code': code, 'title': entries[0]['title'], 'standard': entries[0]['standard'] or '-',
+                                        'system_score': None, 'committee_avg': avg, 'delta': None, 'committee_entries': entries})
+        return render_template('user/comparison.html', check=check, reviews=reviews, comparison_rows=comparison_rows,
+                               can_view_result=can_view_result, waiting=waiting)
 
     @app.route('/check/<int:check_id>/report')
     @login_required()
@@ -751,7 +831,9 @@ def create_app():
             flash('Source PDF not found.', 'warning')
             return redirect(url_for('view_check', check_id=check.id))
         write_log('file_open', 'document_file', doc_file.id, f'check={check.id}')
-        return send_file(full_path, mimetype='application/pdf', download_name=doc_file.original_filename)
+        response = send_file(full_path, mimetype='application/pdf', download_name=doc_file.original_filename)
+        response.headers['X-Frame-Options'] = 'SAMEORIGIN'  # the committee review page embeds this PDF; every other page stays DENY
+        return response
 
     # Committee routes
     @app.route('/committee')
@@ -786,12 +868,17 @@ def create_app():
                 score_map[item_key] = {
                     'item_code': item['item_code'], 'title': item['title'], 'standard': item['standard'],
                     'score': max(0, min(5, request.form.get(f"score_{item['item_id']}", type=int, default=0))),
-                    'comment': request.form.get(f"comment_{item['item_id']}", '').strip()[:10000]
+                    'comment': request.form.get(f"comment_{item['item_id']}", '').strip()[:10000],
+                    'confirmed': request.form.get(f"ack_{item['item_id']}") == '1'
                 }
             comments = request.form.get('comments', '')
-            if not review:
+            first_save = review is None
+            if first_save:
                 review = CommitteeReview(assignment_id=assignment.id, committee_user_id=session['user_id'], check_id=check.id)
                 db.session.add(review)
+            # The save overwrites the earlier scores, so the audit line is the only history of what was changed.
+            changes = [] if first_save else review_changes(json_loads(review.scores_json, default={}), score_map)
+            overall_changed = not first_save and (review.comments or '') != comments
             review.scores_json = json_dumps(score_map)
             review.comments = comments
             report_path = os.path.join(app.config['REPORT_FOLDER'], f'committee_report_{check.id}_{session["user_id"]}.pdf')
@@ -804,7 +891,10 @@ def create_app():
             except Exception as e:
                 flash(f'Committee report warning: {e}', 'warning')
             db.session.commit()
-            write_log('save_committee_review', 'committee_review', review.id, f'check={check.id}')
+            confirmed_count = sum(1 for x in score_map.values() if x['confirmed'])
+            write_log('save_committee_review', 'committee_review', review.id,
+                      f"check={check.id}; confirmed={confirmed_count}/{len(score_map)}; " + ('first save' if first_save else
+                      f"overall comment {'edited' if overall_changed else 'unchanged'}; {len(changes)} item(s) changed: " + ' | '.join(changes)))
             flash('Committee review saved.', 'success')
             return redirect(url_for('committee_review', check_id=check.id))
         # Graph data for committee: system score versus committee score by standard.
@@ -873,6 +963,9 @@ def create_app():
             if not name:
                 flash('Test Suite name is required.', 'warning')
                 return redirect(url_for('admin_templates'))
+            if Template.query.filter_by(name=name).first():
+                flash('A Test Suite with this name already exists.', 'warning')
+                return redirect(url_for('admin_templates'))
             pass_threshold = request.form.get('pass_threshold', type=float, default=70.0)
             description = request.form.get('description', '').strip()
             sections = [x.strip() for x in request.form.get('sections_text', '').splitlines() if x.strip()]
@@ -934,6 +1027,9 @@ def create_app():
         threshold = request.form.get('pass_threshold', type=float, default=70.0)
         if not file or file.filename == '':
             flash('Please upload a PDF.', 'warning')
+            return redirect(url_for('admin_templates'))
+        if Template.query.filter_by(name=name).first():  # checked before saving the upload so a duplicate leaves no orphan file
+            flash('A Test Suite with this name already exists.', 'warning')
             return redirect(url_for('admin_templates'))
         stored, path = save_uploaded_file(file, app.config['UPLOAD_FOLDER'])
         text = extract_text_from_pdf(path)

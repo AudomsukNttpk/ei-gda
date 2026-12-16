@@ -1,11 +1,11 @@
 {% extends 'base.html' %}{% import 'gov/_macros.html' as ui %}{% import 'pilot/_ui.html' as pui with context %}
-{% block title %}ส่งงานและติดตาม · EI-GDA{% endblock %}{% block page_title %}ส่งงานและติดตาม{% endblock %}
+{% block title %}ส่งงานและติดตาม · EI-DA{% endblock %}{% block page_title %}ส่งงานและติดตาม{% endblock %}
 {% block breadcrumb %}{{ ui.crumbs([('รอบประเมิน', url_for('pilot.rounds')), (a.name, None)]) }}{% endblock %}
 {% block content %}{% set can = perms %}{% set st = a.workflow_status or 'draft' %}
 <div class="gov wf-page">
 {{ pui.demo_notice(a.round and a.round.is_demo or (criteria and criteria.is_demo)) }}
 <div class="page-head"><div><h1>{{ a.name }}</h1><p class="lead-text">{{ a.organization.name if a.organization else a.organization_name }}{% if a.round %} · {{ a.round.title }}{% endif %}</p></div>
-<div class="d-flex gap-2 flex-wrap align-items-center">{{ pui.wf_badge(a.workflow_status) }}{{ pui.criteria_badge(criteria) }}{% if 'view' in can %}<a class="btn btn-sm btn-outline-secondary" href="{{ url_for('gov.assessment_resume', assessment_id=a.id) }}">เปิดงานประเมิน</a>{% endif %}</div></div>
+<div class="d-flex gap-2 flex-wrap align-items-center">{{ pui.wf_badge(a.workflow_status) }}{{ pui.criteria_badge(criteria) }}{% if 'view' in can %}<a class="btn btn-sm btn-outline-secondary" href="{{ url_for('gov.assessment_resume', assessment_id=a.id) }}">เปิดงานประเมิน</a>{% endif %}{% if a.check_id and a.workflow_status == 'confirmed' and ('view' in can or 'view_review' in can) %}<a class="btn btn-sm btn-outline-secondary" href="{{ url_for('assessment_comparison', check_id=a.check_id) }}">คอมเมนต์กรรมการ</a>{% endif %}</div></div>
 
 {% set track = ['draft','submitted','assigned','in_review','changes_requested','resubmitted','re_review','confirmed'] %}
 <ol class="wf-track" aria-label="ลำดับสถานะงาน">{% for s in track %}{% set i = track.index(s) %}{% set cur = track.index(st) if st in track else 0 %}<li class="{{ 'cur' if s == st else ('done' if i < cur else '') }}" {% if s == st %}aria-current="step"{% endif %}><span class="num">{{ i + 1 }}</span>{{ wf_status_labels[s] }}</li>{% endfor %}</ol>
@@ -17,7 +17,7 @@
 <form method="post" action="{{ url_for('pilot.workflow_action', assessment_id=a.id, action='submit') }}" class="wf-form"><input type="hidden" name="version" value="{{ a.workflow_version }}">
 <p class="mb-1">ส่งงานให้ผู้ประสานรอบ ระบบจะประเมินเบื้องต้นจากหลักฐานใหม่อีกครั้ง บันทึกเป็นฉบับที่ 1 และล็อกงานไว้จนกว่าจะถูกส่งกลับ</p>
 <label class="form-label small" for="subNote">หมายเหตุถึงผู้ตรวจ (ไม่บังคับ)</label><textarea class="form-control" id="subNote" name="note" rows="2" maxlength="4000"></textarea>
-<button class="btn btn-primary mt-2" data-once>ส่งงานครั้งแรก</button>{% if not a.config_snapshot_json %}<div class="small-note mt-1">ต้องยืนยันขอบเขต Control (ขั้นที่ 4) และแนบหลักฐานก่อน</div>{% endif %}</form>{% endif %}
+<button class="btn btn-primary mt-2" data-once>ส่งงานครั้งแรก</button>{% if not a.config_snapshot_json %}<div class="small-note mt-1">ต้องยืนยันขอบเขต Control (ขั้นที่ 3) และแนบหลักฐานก่อน</div>{% endif %}</form>{% endif %}
 
 {% if 'assign' in can and st not in ('draft','confirmed') %}{% set shown.n = shown.n + 1 %}
 <form method="post" action="{{ url_for('pilot.workflow_action', assessment_id=a.id, action='assign') }}" class="wf-form"><input type="hidden" name="version" value="{{ a.workflow_version }}">

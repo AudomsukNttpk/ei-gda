@@ -5,6 +5,16 @@ from pathlib import Path
 
 CATALOG_PATH = Path(__file__).resolve().parents[1] / 'data' / 'international_standards_v14_3.json'
 
+# The three kinds Individual Test groups references by; every source_type lands in exactly one.
+ISO_TYPES = ('international_standard', 'international_standard_draft')
+LAW_TYPES = ('thai_law', 'international_regulation')
+KIND_LABELS = {'standard': 'Standard (ISO)', 'law': 'กฎหมาย (Law)', 'guideline': 'Guideline'}
+
+
+def reference_kind(source_type):
+    """standard = ISO, law = laws and regulations, guideline = everything else (guidelines, frameworks, principles, Thai standards)."""
+    return 'standard' if source_type in ISO_TYPES else 'law' if source_type in LAW_TYPES else 'guideline'
+
 
 @lru_cache(maxsize=1)
 def load_catalog():
@@ -26,7 +36,7 @@ def item_metadata():
 def standard_fields(row):
     description = (
         row['scope_summary'] + '\n' + row['applicability'] + '\n'
-        'Ei-GDA readiness questions derived from public scope; not ISO clauses or certification criteria. '
+        'EI-DA readiness questions derived from public scope; not ISO clauses or certification criteria. '
         'Evidence examples are suggestions. Source checked: ' + row['checked_on']
     )
     return {**{key: row[key] for key in (
@@ -45,6 +55,7 @@ def merge_into_seed(seed_data):
             seed_data['standards'].append(target)
             existing[source['code']] = target
         target.update(standard_fields(source))
+        target['items'] = [i for i in target['items'] if i[0] not in source.get('retires', [])]
         by_code = {item[0]: index for index, item in enumerate(target['items'])}
         for item in source['items']:
             value = [item['item_code'], item['category'], item['title'], item['keywords']]

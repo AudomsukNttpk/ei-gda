@@ -1,3 +1,4 @@
+import io
 import unittest
 from sqlalchemy import create_engine, text
 from extensions import db
@@ -19,6 +20,18 @@ class SuiteNavigationTests(unittest.TestCase):
         with client.session_transaction() as session:
             token = session['suite_order_token']
         return client, {'X-Suite-Order-Token': token}
+
+    def test_duplicate_suite_name_is_refused_not_a_server_error(self):
+        client, _ = self.admin_client()
+        for _ in range(2):  # the second create used to crash on the unique name
+            self.assertEqual(client.post('/admin/templates', data={'name': 'Dup Suite QA', 'pass_threshold': '70'}).status_code, 302)
+        self.assertEqual(Template.query.filter_by(name='Dup Suite QA').count(), 1)
+        # Extract with the default name twice: the second must be refused too, not crash.
+        from services.pilot_demo import make_pdf
+        for _ in range(2):
+            r = client.post('/admin/templates/extract', data={'template_doc': (io.BytesIO(make_pdf('Heading One\nBody text.')), 'ref.pdf')}, content_type='multipart/form-data')
+            self.assertEqual(r.status_code, 302)
+        self.assertEqual(Template.query.filter_by(name='Extracted Test Suite').count(), 1)
 
     def ordered_ids(self):
         return [s.id for s in Template.query.order_by(Template.display_order, Template.name, Template.id)]

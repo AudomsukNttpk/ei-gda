@@ -10,6 +10,7 @@ from services.applicability import build_context, resolve_control, resolve_criti
 from services.domain_catalog import CORE_SUITES, get_pack
 from services.domain_rubric import (NOT_APPLICABLE, REVIEWED, SCORING_VERSION, compliance_status, score_finding, summarize)
 from services import model_gate
+from services.classification import ensure_classification
 from services.gemini_service import gemini_enabled, score_with_gemini
 from services.kg_service import build_knowledge_graph, retrieve_relevant_items
 from services.local_model_service import local_model_enabled, score_with_local_model
@@ -190,6 +191,8 @@ def ensure_check(assessment, config=None):
         db.session.add(check)
         db.session.flush()
         assessment.check_id = check.id
+    if assessment.data_classification:
+        check.data_classification = assessment.data_classification
     check.organization_id = assessment.organization_id
     profile = config.get('profile') or {}
     check.domain_subdomain = (config.get('labels') or {}).get(profile.get('org_type'))
@@ -254,9 +257,9 @@ def _call_model(assessment, analysis_text, items, evidence_map, config):
     classification = (assessment.data_classification or '').lower()
     if classification not in ('open', 'confidential'):
         raise ValueError('ต้องเลือกระดับชั้นความลับของเอกสารก่อน')
-    is_open = classification == 'open'
-    provider = 'gemini' if is_open else 'local_model'
-    if not (gemini_enabled() if is_open else local_model_enabled()):
+    provider = model_gate.provider_for(classification)
+    is_gemini = provider == 'gemini'
+    if not (gemini_enabled() if is_gemini else local_model_enabled()):
         return provider, {'used': False, 'error': f'{provider} is not configured', 'items': []}
     if not items:
         return provider, {'used': False, 'error': 'no controls have evidence', 'items': []}
@@ -265,7 +268,7 @@ def _call_model(assessment, analysis_text, items, evidence_map, config):
     if not allowed:
         model_gate.log_block('domain_assessment', assessment.id, provider, reasons)
         return provider, {'used': False, 'blocked': True, 'error': 'ไม่ส่งเอกสารให้โมเดล: ' + ' · '.join(reasons), 'items': []}
-    scorer = score_with_gemini if is_open else score_with_local_model
+    scorer = score_with_gemini if is_gemini else score_with_local_model
     return provider, scorer(analysis_text, items, evidence_map=evidence_map, instruction=rubric_instruction(config)) or {'used': False, 'items': []}
 
 
@@ -301,6 +304,7 @@ def run_assessment(assessment, include_core=False):
     """Execute the frozen configuration against the attached evidence."""
     if not assessment.config_snapshot_json:
         raise ValueError('ต้องยืนยันขอบเขตการประเมินก่อน')
+    ensure_classification(assessment)  # every caller (run, submit, resubmit) must pass the same rule before a model can be chosen
     config = json_loads(assessment.config_snapshot_json)
     check = ensure_check(assessment, config)
     check.data_classification = assessment.data_classification
@@ -349,20 +353,20 @@ def _run_core_hybrid(assessment, check, files, analysis_text):
     graph = build_knowledge_graph(db.session, selected)
     retrieved = retrieve_relevant_items(graph, analysis_text, top_k=50)
     evidence_map = build_evidence_map(files, graph, json_loads)
-    is_open = assessment.data_classification == 'open'
-    enabled = gemini_enabled() if is_open else local_model_enabled()
+    provider = model_gate.provider_for(assessment.data_classification)
+    is_gemini = provider == 'gemini'
+    enabled = gemini_enabled() if is_gemini else local_model_enabled()
     if not enabled:
         return 'ไม่ได้รัน Hybrid KG เพราะยังไม่ตั้งค่าโมเดล'
-    provider = 'gemini' if is_open else 'local_model'
     allowed, reasons = model_gate.authorize(files, provider, check, assessment)
     if not allowed:
         model_gate.log_block('domain_assessment', assessment.id, provider, reasons)
         return 'ไม่ได้รัน Hybrid KG: ' + ' · '.join(reasons)
-    scorer = score_with_gemini if is_open else score_with_local_model
+    scorer = score_with_gemini if is_gemini else score_with_local_model
     model_result = scorer(analysis_text, retrieved, evidence_map=evidence_map)
     if not model_result or model_result.get('used') is False:
         return 'Hybrid KG ไม่สำเร็จ: ' + str((model_result or {}).get('error') or '')[:200]
-    result = run_hybrid_compliance(analysis_text, graph, model_result, provider='gemini+kg' if is_open else 'local+kg', evidence_map=evidence_map)
+    result = run_hybrid_compliance(analysis_text, graph, model_result, provider='gemini+kg' if is_gemini else 'local+kg', evidence_map=evidence_map)
     check.compliance_results_json = json_dumps(result['all_items'])
     check.standard_summary_json = json_dumps(result['per_standard'])
     check.compliance_score = result['overall_percent']

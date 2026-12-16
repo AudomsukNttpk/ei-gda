@@ -219,10 +219,14 @@ def _prepare_case(app, user_id, round_id, slug, name, profile, files, submit):
     user = db.session.get(User, user_id)
     _as_user(user)
     rnd = db.session.get(AssessmentRound, round_id)
+    # Same rule as Step 2: only public data may be open, so the seeded cases are consistent with the platform's own policy.
+    from services.applicability import derive_classification
+    from services.domain_catalog import get_pack
+    classification = derive_classification((get_pack(db.session, slug, include_inactive=True) or {}).get('data_categories', []), profile.get('data_categories')) or 'confidential'
     a = DomainAssessment(user_id=user.id, domain_slug=slug, name=name, organization_name='', profile_json=json_dumps(profile),
                          status='draft', current_step=4, organization_id=session['org_id'], round_id=round_id, criteria_set_id=rnd.criteria_set_id,
                          criteria_version=rnd.criteria_set.version, created_by_id=user.id, responsible_user_id=user.id, workflow_status='draft',
-                         data_classification='open')
+                         data_classification=classification)
     from models import Organization
     a.organization_name = db.session.get(Organization, session['org_id']).name
     db.session.add(a)

@@ -150,6 +150,8 @@ class CrossOrganizationIsolation(PilotBase):
         response = staff.get(f'/check/{a.check_id}/source/{self.b_file().id}')
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.data.startswith(b'%PDF'))
+        self.assertEqual(response.headers['X-Frame-Options'], 'SAMEORIGIN')  # the committee page frames it
+        self.assertEqual(staff.get('/overview').headers['X-Frame-Options'], 'DENY')
         from models import AuditLog
         row = AuditLog.query.filter_by(action='file_open').order_by(AuditLog.id.desc()).first()
         self.assertEqual(row.target_id, str(self.b_file().id))
@@ -238,6 +240,83 @@ class OversightScope(PilotBase):
         self.assertEqual(admin.get(f'/assessments/{a.id}/results').status_code, 403)
         self.assertIn(admin.get(f'/check/{a.check_id}/source/{self.b_file().id}').status_code, (302, 403))
         self.assertNotIn(self.b_file().original_filename, admin.get('/evidence').get_data(as_text=True))
+
+    def test_committee_comments_reach_owner_and_admin_only_when_confirmed(self):
+        import json
+        from models import CommitteeAssignment, CommitteeReview, DocumentCheck
+        a = self.assessment(self.case_b)
+        check = self.db.session.get(DocumentCheck, a.check_id)
+        evidence = [{'file_id': 1, 'page': 1, 'filename': 'secret-evidence.pdf', 'snippet': 's'}]
+        check.compliance_results_json = json.dumps([{'item_code': 'X-1', 'title': 't', 'standard': 'S', 'score': 2, 'evidence': evidence},
+                                                    {'item_code': 'X-2', 'title': 't', 'standard': 'S', 'score': 2, 'evidence': evidence}])
+        member = self.user('committee1')
+        assignment = CommitteeAssignment.query.filter_by(check_id=check.id, committee_user_id=member.id).first()
+        if assignment is None:
+            assignment = CommitteeAssignment(check_id=check.id, committee_user_id=member.id, is_active=True)
+            self.db.session.add(assignment)
+            self.db.session.flush()
+        self.db.session.add(CommitteeReview(assignment_id=assignment.id, committee_user_id=member.id, check_id=check.id, scores_json=json.dumps({
+            '1': {'item_code': 'X-1', 'score': 4, 'comment': 'CONFIRMED-COMMENT', 'confirmed': True},
+            '2': {'item_code': 'X-2', 'score': 1, 'comment': 'DRAFT-COMMENT', 'confirmed': False},
+            '3': {'item_code': 'X-3', 'title': 'no system result', 'standard': 'S', 'score': 3, 'comment': 'ORPHAN-COMMENT', 'confirmed': True}})))
+        a.workflow_status = 'in_review'
+        self.db.session.commit()
+        url = f'/check/{check.id}/comparison'
+        for key in ('admin', 'buu.staff'):  # still under review: nothing to read yet
+            page = self.client(key).get(url)
+            self.assertEqual(page.status_code, 200, key)
+            self.assertNotIn('CONFIRMED-COMMENT', page.get_data(as_text=True), key)
+            self.assertIn('รอกรรมการยืนยันผล', page.get_data(as_text=True), key)
+        self.assertNotIn('รอกรรมการยืนยันผล', self.client('committee1').get(url).get_data(as_text=True))  # reviewers are never made to wait
+        a.workflow_status = 'confirmed'
+        self.db.session.commit()
+        admin_page = self.client('admin').get(url).get_data(as_text=True)
+        self.assertIn('CONFIRMED-COMMENT', admin_page)
+        self.assertNotIn('รอกรรมการยืนยันผล', admin_page)
+        self.assertIn('ORPHAN-COMMENT', admin_page)  # the system never scored X-3, the committee comment still shows
+        self.assertNotIn(member.email, admin_page)  # names only: the owner and admin do not get the reviewer's address
+        self.assertNotIn('DRAFT-COMMENT', admin_page)  # unconfirmed items are the system score by default, not a committee view
+        self.assertNotIn('secret-evidence.pdf', admin_page)
+        self.assertIn(self.client('admin').get(f'/check/{check.id}').status_code, (302, 403))  # the evidence page stays closed
+        owner_page = self.client('buu.staff').get(url).get_data(as_text=True)
+        self.assertIn('CONFIRMED-COMMENT', owner_page)
+        self.assertIn('ORPHAN-COMMENT', owner_page)
+        self.assertNotIn(member.email, owner_page)
+        self.assertNotIn('secret-evidence.pdf', owner_page)  # the comparison page carries no evidence column
+        self.assertIn('CONFIRMED-COMMENT', self.client('buu.staff').get(f'/check/{check.id}').get_data(as_text=True))
+
+    def test_reports_page_lists_only_work_the_viewer_may_open(self):
+        a = self.assessment(self.case_b)
+        a.summary_json = '{"risk": {"status": "pass"}, "critical_gate": {"open": []}, "pending_review": 0}'
+        self.db.session.commit()
+        for key in ('admin', 'mhesi.executive'):  # status only: a row would carry a link that is a 403 and a summary they may not read
+            page = self.client(key).get('/reports')
+            self.assertEqual(page.status_code, 200, key)
+            self.assertNotIn(f'/assessments/{a.id}/results', page.get_data(as_text=True), key)
+        self.assertIn(f'/assessments/{a.id}/results', self.client('buu.staff').get('/reports').get_data(as_text=True))
+
+    def test_committee_is_not_shown_the_standards_tree_button_it_cannot_open(self):
+        committee = self.client('committee1')
+        self.assertEqual(committee.get('/test-suites/tree').status_code, 403)
+        self.assertNotIn('/test-suites/tree', committee.get('/regulations').get_data(as_text=True).split('<main')[1])  # the sidebar is outside <main>
+        self.assertIn('/test-suites/tree', self.client('admin').get('/regulations').get_data(as_text=True).split('<main')[1])
+
+    def test_bell_menu_never_links_status_only_roles_to_the_results_page(self):
+        a = self.assessment(self.case_b)
+        a.status = 'pending_review'
+        self.db.session.commit()
+        for key in ('admin', 'mhesi.executive'):
+            page = self.client(key).get('/overview').get_data(as_text=True)
+            self.assertIn(f'href="/assessments/{a.id}"', page, key)  # the "waiting for reviewer" bell entry exists
+            self.assertNotIn(f'/assessments/{a.id}/results', page, key)  # /results is a 403 for them
+
+    def test_status_only_user_opening_an_assessment_is_sent_to_the_workflow_page(self):
+        a = self.assessment(self.case_b)
+        for key in ('admin', 'mhesi.executive'):
+            r = self.client(key).get(f'/assessments/{a.id}')
+            self.assertEqual(r.status_code, 302, key)
+            self.assertTrue(r.headers['Location'].endswith(f'/assessments/{a.id}/workflow'), key)
+        self.assertEqual(self.client('admin').get('/assessments/999999').status_code, 404)
 
 
 class FullLoopAndRevisions(PilotBase):
@@ -406,8 +485,49 @@ class ModelGate(PilotBase):
         self.assertNotIn('Draft AI', blocked.detail)
         self.assertIn('ไม่ส่งเอกสารให้โมเดล', self.assessment(a.id).run_note)
 
-    def test_allowed_public_document_still_reaches_the_configured_provider_only(self):
+    def test_applicant_data_goes_to_the_internal_model_never_gemini(self):
+        a = self.assessment(self.case_b)  # case B uses applicant data (personal), so the seeded classification is confidential
+        self.assertEqual(a.data_classification, 'confidential')
+        staff = self.client('buu.staff')
+        with patch('services.domain_orchestrator.gemini_enabled', return_value=True), patch('services.domain_orchestrator.local_model_enabled', return_value=True), \
+                patch('services.domain_orchestrator.score_with_gemini') as gemini, \
+                patch('services.domain_orchestrator.score_with_local_model', return_value={'used': True, 'items': []}) as local:
+            staff.post(f'/assessments/{a.id}/run')
+            gemini.assert_not_called()
+            local.assert_called_once()
+
+    def test_submitting_an_older_open_assessment_with_applicant_data_never_reaches_gemini(self):
         a = self.assessment(self.case_b)
+        a.data_classification = 'open'  # saved as open before the rule existed; the workflow re-scores on submit
+        self.db.session.commit()
+        with patch('services.domain_orchestrator.gemini_enabled', return_value=True), patch('services.domain_orchestrator.local_model_enabled', return_value=True), \
+                patch('services.domain_orchestrator.score_with_gemini') as gemini, \
+                patch('services.domain_orchestrator.score_with_local_model', return_value={'used': True, 'items': []}) as local:
+            self.submit_b()
+            gemini.assert_not_called()
+            local.assert_called()
+        self.assertEqual(self.assessment(self.case_b).data_classification, 'confidential')
+
+    def test_older_open_assessment_on_the_v14_run_route_also_follows_the_rule(self):
+        from models import DocumentCheck
+        a = self.assessment(self.case_b)
+        a.data_classification = 'open'  # an older assessment: both the assessment and its check say open
+        DocumentCheck.query.get(a.check_id).data_classification = 'open'
+        self.db.session.commit()
+        with patch('app.gemini_enabled', return_value=True), patch('app.local_model_enabled', return_value=True), \
+                patch('app.score_with_gemini') as gemini, patch('app.score_with_local_model', return_value={'used': False, 'error': 'stub'}) as local, \
+                patch('app.run_hybrid_compliance'), patch('app.generate_system_report'):
+            self.client('buu.staff').post(f'/check/{a.check_id}/run-compliance')
+            gemini.assert_not_called()
+            local.assert_called_once()
+
+    def test_allowed_public_document_still_reaches_the_configured_provider_only(self):
+        from utils import json_dumps, json_loads
+        a = self.assessment(self.case_b)
+        # This test is about a public document: give the case public data, the only data that may be open.
+        a.profile_json = json_dumps({**json_loads(a.profile_json, default={}), 'data_categories': ['HED.DATA.PUBLISHED']})
+        a.data_classification = 'open'
+        self.db.session.commit()
         staff = self.client('buu.staff')
         with patch('services.domain_orchestrator.gemini_enabled', return_value=True), patch('services.domain_orchestrator.local_model_enabled', return_value=True), \
                 patch('services.domain_orchestrator.score_with_gemini', return_value={'used': True, 'items': []}) as gemini, \
@@ -628,7 +748,7 @@ class PagesRender(PilotBase):
         self.assertEqual(self.client('admin').get('/integrations').status_code, 200)
         self.assertEqual(self.client('criteria.approver').get('/criteria').status_code, 200)
         self.assertIn('DEMO', self.client('buu.staff').get('/rounds').get_data(as_text=True))
-        for step in (2, 3, 4, 5, 6):
+        for step in (2, 3, 5, 6):  # step 4 was merged into 3 and now redirects
             self.assertEqual(self.client('buu.staff').get(f'/assessments/{a.id}/step/{step}').status_code, 200, step)
 
     def test_dsv_export_is_prepared_not_sent_and_unsigned(self):
