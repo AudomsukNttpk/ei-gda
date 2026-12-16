@@ -75,6 +75,14 @@ def get_assessment_or_403(assessment_id, need=ap.VIEW):
     return assessment
 
 
+def status_only_redirect(assessment_id):
+    """Admins/executives hold status but not source rights: send them to the workflow page instead of a 403."""
+    a = db.session.get(DomainAssessment, assessment_id)
+    perms = ap.assessment_permissions(a) if a else set()
+    if ap.VIEW not in perms and ap.VIEW_STATUS in perms:
+        return redirect(url_for('pilot.workflow', assessment_id=assessment_id))
+
+
 def owner_or_403(assessment):
     """Edits need the edit right and a workflow state in which the organization holds the work."""
     if not is_owner(assessment):
@@ -404,6 +412,9 @@ def _ensure_classification(assessment, commit=True):
 @bp.route('/assessments/<int:assessment_id>')
 @login_required()
 def assessment_resume(assessment_id):
+    status_page = status_only_redirect(assessment_id)
+    if status_page:
+        return status_page
     assessment = get_assessment_or_403(assessment_id)
     if assessment.summary_json:
         return redirect(url_for('gov.results', assessment_id=assessment.id))

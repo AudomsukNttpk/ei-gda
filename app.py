@@ -706,8 +706,8 @@ def create_app():
         if classification not in ('open', 'confidential'):
             flash('Invalid document classification. Assessment was not sent.', 'danger')
             return redirect(url_for('view_check', check_id=check.id))
-        is_open = classification == 'open'
-        provider = 'gemini' if is_open else 'local_model'
+        provider = model_gate.provider_for(classification)
+        is_open = provider == 'gemini'
         enabled = gemini_enabled if is_open else local_model_enabled
         scorer = score_with_gemini if is_open else score_with_local_model
         if not enabled():

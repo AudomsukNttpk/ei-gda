@@ -239,6 +239,14 @@ class OversightScope(PilotBase):
         self.assertIn(admin.get(f'/check/{a.check_id}/source/{self.b_file().id}').status_code, (302, 403))
         self.assertNotIn(self.b_file().original_filename, admin.get('/evidence').get_data(as_text=True))
 
+    def test_status_only_user_opening_an_assessment_is_sent_to_the_workflow_page(self):
+        a = self.assessment(self.case_b)
+        for key in ('admin', 'mhesi.executive'):
+            r = self.client(key).get(f'/assessments/{a.id}')
+            self.assertEqual(r.status_code, 302, key)
+            self.assertTrue(r.headers['Location'].endswith(f'/assessments/{a.id}/workflow'), key)
+        self.assertEqual(self.client('admin').get('/assessments/999999').status_code, 404)
+
 
 class FullLoopAndRevisions(PilotBase):
     """Case B end to end through the routes, keeping every revision and the evidence that closed the issue."""

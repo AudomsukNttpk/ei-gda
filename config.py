@@ -25,6 +25,7 @@ class Config:
 
     # MHESI pilot. DEMO_MODE labels every approval and seeded record as demonstration data.
     DEMO_MODE = os.getenv('DEMO_MODE', 'False').lower() == 'true'
+    OPEN_USES_LOCAL_MODEL = os.getenv('OPEN_USES_LOCAL_MODEL', 'False').lower() == 'true'
     # Rows store naive UTC (datetime.utcnow); pages show them in this zone.
     APP_TIMEZONE = os.getenv('APP_TIMEZONE', 'Asia/Bangkok').strip() or 'Asia/Bangkok'
     # Disclosure classes this deployment can store and process. 'secret' (ชั้นความลับราชการ) is never supported here.
