@@ -1106,7 +1106,8 @@ def verify_regulation(source_id):
 @bp.route('/reports')
 @login_required()
 def reports():
-    rows = assessments_query().filter(DomainAssessment.summary_json.isnot(None)).order_by(DomainAssessment.updated_at.desc()).all()
+    # Every row links to the result, report and PDF, so status-only roles must not be listed here.
+    rows = assessments_query(ap.VIEW).filter(DomainAssessment.summary_json.isnot(None)).order_by(DomainAssessment.updated_at.desc()).all()
     return render_template('gov/reports.html', rows=rows, summaries={a.id: json_loads(a.summary_json, default={}) for a in rows}, profiles={p.slug: p for p in list_profiles(db.session)})
 
 

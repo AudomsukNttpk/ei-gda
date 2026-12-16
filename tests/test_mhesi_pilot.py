@@ -150,6 +150,8 @@ class CrossOrganizationIsolation(PilotBase):
         response = staff.get(f'/check/{a.check_id}/source/{self.b_file().id}')
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.data.startswith(b'%PDF'))
+        self.assertEqual(response.headers['X-Frame-Options'], 'SAMEORIGIN')  # the committee page frames it
+        self.assertEqual(staff.get('/overview').headers['X-Frame-Options'], 'DENY')
         from models import AuditLog
         row = AuditLog.query.filter_by(action='file_open').order_by(AuditLog.id.desc()).first()
         self.assertEqual(row.target_id, str(self.b_file().id))
@@ -282,6 +284,31 @@ class OversightScope(PilotBase):
         self.assertNotIn(member.email, owner_page)
         self.assertNotIn('secret-evidence.pdf', owner_page)  # the comparison page carries no evidence column
         self.assertIn('CONFIRMED-COMMENT', self.client('buu.staff').get(f'/check/{check.id}').get_data(as_text=True))
+
+    def test_reports_page_lists_only_work_the_viewer_may_open(self):
+        a = self.assessment(self.case_b)
+        a.summary_json = '{"risk": {"status": "pass"}, "critical_gate": {"open": []}, "pending_review": 0}'
+        self.db.session.commit()
+        for key in ('admin', 'mhesi.executive'):  # status only: a row would carry a link that is a 403 and a summary they may not read
+            page = self.client(key).get('/reports')
+            self.assertEqual(page.status_code, 200, key)
+            self.assertNotIn(f'/assessments/{a.id}/results', page.get_data(as_text=True), key)
+        self.assertIn(f'/assessments/{a.id}/results', self.client('buu.staff').get('/reports').get_data(as_text=True))
+
+    def test_committee_is_not_shown_the_standards_tree_button_it_cannot_open(self):
+        committee = self.client('committee1')
+        self.assertEqual(committee.get('/test-suites/tree').status_code, 403)
+        self.assertNotIn('/test-suites/tree', committee.get('/regulations').get_data(as_text=True).split('<main')[1])  # the sidebar is outside <main>
+        self.assertIn('/test-suites/tree', self.client('admin').get('/regulations').get_data(as_text=True).split('<main')[1])
+
+    def test_bell_menu_never_links_status_only_roles_to_the_results_page(self):
+        a = self.assessment(self.case_b)
+        a.status = 'pending_review'
+        self.db.session.commit()
+        for key in ('admin', 'mhesi.executive'):
+            page = self.client(key).get('/overview').get_data(as_text=True)
+            self.assertIn(f'href="/assessments/{a.id}"', page, key)  # the "waiting for reviewer" bell entry exists
+            self.assertNotIn(f'/assessments/{a.id}/results', page, key)  # /results is a 403 for them
 
     def test_status_only_user_opening_an_assessment_is_sent_to_the_workflow_page(self):
         a = self.assessment(self.case_b)

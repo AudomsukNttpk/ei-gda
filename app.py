@@ -831,7 +831,9 @@ def create_app():
             flash('Source PDF not found.', 'warning')
             return redirect(url_for('view_check', check_id=check.id))
         write_log('file_open', 'document_file', doc_file.id, f'check={check.id}')
-        return send_file(full_path, mimetype='application/pdf', download_name=doc_file.original_filename)
+        response = send_file(full_path, mimetype='application/pdf', download_name=doc_file.original_filename)
+        response.headers['X-Frame-Options'] = 'SAMEORIGIN'  # the committee review page embeds this PDF; every other page stays DENY
+        return response
 
     # Committee routes
     @app.route('/committee')
@@ -961,6 +963,9 @@ def create_app():
             if not name:
                 flash('Test Suite name is required.', 'warning')
                 return redirect(url_for('admin_templates'))
+            if Template.query.filter_by(name=name).first():
+                flash('A Test Suite with this name already exists.', 'warning')
+                return redirect(url_for('admin_templates'))
             pass_threshold = request.form.get('pass_threshold', type=float, default=70.0)
             description = request.form.get('description', '').strip()
             sections = [x.strip() for x in request.form.get('sections_text', '').splitlines() if x.strip()]
@@ -1022,6 +1027,9 @@ def create_app():
         threshold = request.form.get('pass_threshold', type=float, default=70.0)
         if not file or file.filename == '':
             flash('Please upload a PDF.', 'warning')
+            return redirect(url_for('admin_templates'))
+        if Template.query.filter_by(name=name).first():  # checked before saving the upload so a duplicate leaves no orphan file
+            flash('A Test Suite with this name already exists.', 'warning')
             return redirect(url_for('admin_templates'))
         stored, path = save_uploaded_file(file, app.config['UPLOAD_FOLDER'])
         text = extract_text_from_pdf(path)
