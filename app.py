@@ -20,6 +20,7 @@ from services.domain_catalog import CORE_SUITES
 from services.scoring_service import run_hybrid_compliance, build_evidence_map
 from services.standards_catalog import load_catalog, standard_metadata, item_metadata
 from services.report_service import generate_system_report, generate_committee_report
+from services.committee_feedback import committee_feedback
 from governance_routes import bp as governance_bp
 from pilot_routes import bp as pilot_bp
 from services import access_policy as ap
@@ -665,7 +666,11 @@ def create_app():
         selected_standards = Standard.query.filter(Standard.id.in_(selected_ids)).all() if selected_ids else []
         committee_assignments = CommitteeAssignment.query.filter_by(check_id=check.id).all() if session['role'] == 'admin' else []
         committee_review = CommitteeReview.query.filter_by(check_id=check.id, committee_user_id=session.get('user_id')).first() if session['role'] == 'committee' else None
-        committee_reviews = CommitteeReview.query.filter_by(check_id=check.id).order_by(CommitteeReview.updated_at.desc()).all()
+        committee_reviews, committee_by_item, _ = committee_feedback(check, ap.check_permissions(check))
+        committee_reviews = committee_reviews[::-1]  # committee_feedback returns oldest first; the status card lists newest first
+        for item in compliance_results:
+            item['committee'] = committee_by_item.get(str(item.get('item_code')), [])
+            item.pop('evidence', None)  # this page shows committee comments, not source evidence
         framework_by_code = {x.code: x for x in selected_standards}
         grouped_assessment = {}
         for item in compliance_results:
@@ -765,30 +770,13 @@ def create_app():
     @login_required()
     def assessment_comparison(check_id):
         check = DocumentCheck.query.get_or_404(check_id)
-        if ap.VIEW not in ap.check_permissions(check):
+        perms = ap.check_permissions(check)
+        if ap.VIEW not in perms and ap.VIEW_REVIEW not in perms:
             return denied('document_check', check.id, ap.VIEW)
+        can_view_result = ap.VIEW in perms  # Admin sees committee scores and comments, not the system result page
 
         system_items = json_loads(check.compliance_results_json, default=[])
-        system_by_code = {str(x.get('item_code')): x for x in system_items if x.get('item_code')}
-        reviews = CommitteeReview.query.filter_by(check_id=check.id).order_by(CommitteeReview.updated_at.asc()).all()
-        review_rows = []
-        committee_by_item = {}
-        for review in reviews:
-            scores = json_loads(review.scores_json, default={})
-            review_rows.append({'review': review, 'scores': scores})
-            for payload in scores.values():
-                code = str(payload.get('item_code') or '')
-                if not code:
-                    continue
-                try:
-                    sc = float(payload.get('score', 0))
-                except Exception:
-                    sc = 0.0
-                committee_by_item.setdefault(code, []).append({
-                    'score': sc,
-                    'comment': payload.get('comment', ''),
-                    'committee_name': review.committee.full_name if review.committee else 'Committee'
-                })
+        reviews, committee_by_item, waiting = committee_feedback(check, perms)
 
         comparison_rows = []
         for sys_item in system_items:
@@ -807,13 +795,16 @@ def create_app():
                 'committee_avg': committee_avg,
                 'delta': round(committee_avg - system_score, 2) if committee_avg is not None else None,
                 'committee_entries': committee_entries,
-                'system_reason': sys_item.get('reason', ''),
-                'system_gap': sys_item.get('gap', ''),
-                'system_recommendation': sys_item.get('recommendation', ''),
-                'evidence': sys_item.get('evidence', []),
             })
-        return render_template('user/comparison.html', check=check, system_items=system_items,
-                               reviews=reviews, review_rows=review_rows, comparison_rows=comparison_rows)
+        # Items the committee commented on that the system never scored still belong on the page.
+        listed = {r['item_code'] for r in comparison_rows}
+        for code, entries in committee_by_item.items():
+            if code not in listed:
+                avg = round(sum(x['score'] for x in entries) / len(entries), 2)
+                comparison_rows.append({'item_code': code, 'title': entries[0]['title'], 'standard': entries[0]['standard'] or '-',
+                                        'system_score': None, 'committee_avg': avg, 'delta': None, 'committee_entries': entries})
+        return render_template('user/comparison.html', check=check, reviews=reviews, comparison_rows=comparison_rows,
+                               can_view_result=can_view_result, waiting=waiting)
 
     @app.route('/check/<int:check_id>/report')
     @login_required()
@@ -875,7 +866,8 @@ def create_app():
                 score_map[item_key] = {
                     'item_code': item['item_code'], 'title': item['title'], 'standard': item['standard'],
                     'score': max(0, min(5, request.form.get(f"score_{item['item_id']}", type=int, default=0))),
-                    'comment': request.form.get(f"comment_{item['item_id']}", '').strip()[:10000]
+                    'comment': request.form.get(f"comment_{item['item_id']}", '').strip()[:10000],
+                    'confirmed': request.form.get(f"ack_{item['item_id']}") == '1'
                 }
             comments = request.form.get('comments', '')
             if not review:

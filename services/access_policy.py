@@ -19,6 +19,8 @@ from flask import g, has_request_context, session
 from extensions import db
 
 VIEW_STATUS, VIEW, READ_SOURCE, EDIT, REVIEW, EXPORT, ASSIGN = 'view_status', 'view', 'read_source', 'edit', 'review', 'export', 'assign'
+# Committee scores and comments only: Admin holds it without VIEW, so no evidence or original files.
+VIEW_REVIEW = 'view_review'
 EDITOR_ROLES = ('org_coordinator', 'org_staff')
 OVERSIGHT_ROLES = ('round_coordinator', 'executive')
 
@@ -122,7 +124,7 @@ def assessment_permissions(assessment, user_id=None, role=None):
             if rnd.owner_org_id in oversight_org_ids(user_id, 'executive'):
                 perms.add(VIEW_STATUS)
     if role == 'admin':
-        perms |= {VIEW_STATUS, ASSIGN}
+        perms |= {VIEW_STATUS, VIEW_REVIEW, ASSIGN}
     return perms
 
 
@@ -155,7 +157,7 @@ def check_permissions(check, user_id=None, role=None):
             if role == 'user' and session.get('org_id') == check.organization_id:
                 perms.add(EDIT)
         if role == 'admin':
-            perms |= {VIEW_STATUS, ASSIGN}
+            perms |= {VIEW_STATUS, VIEW_REVIEW, ASSIGN}
     if assigned:
         perms |= {VIEW_STATUS, VIEW, READ_SOURCE, REVIEW, EXPORT}
     return perms

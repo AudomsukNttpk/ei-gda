@@ -1,3 +1,4 @@
+import json
 import unittest
 from datetime import datetime
 from html import unescape
@@ -5,7 +6,7 @@ from unittest.mock import patch
 
 from config import Config
 from extensions import db
-from models import CommitteeAssignment, DocumentCheck, Standard, StandardItem, Template
+from models import CommitteeAssignment, CommitteeReview, DocumentCheck, Standard, StandardItem, Template
 from services.catalog_update import update_catalog
 from services.domain_catalog import CORE_SUITES
 from test_v16_domain import Base, make_pdf
@@ -161,6 +162,34 @@ class IndividualTestTests(Base):
         html = self.client_for(self.committee).get(f'/check/{check.id}').get_data(as_text=True)
         self.assertIn('Individual Test', html)
         self.assertNotIn('กลับไป Individual Test', html)
+
+    def test_committee_review_saves_confirmed_and_counts_old_reviews_as_confirmed(self):
+        self.post_upload(self.owner_client)
+        check = DocumentCheck.query.filter_by(assessment_use_case=PREFIX + 'ISO42001').one()
+        db.session.add(CommitteeAssignment(check_id=check.id, committee_user_id=self.committee.id, is_active=True))
+        db.session.commit()
+        first, second = StandardItem.query.filter_by(standard_id=self.iso.id, is_enabled=True).order_by(StandardItem.order_index).limit(2).all()
+        committee, url = self.client_for(self.committee), f'/committee/check/{check.id}/review'
+        committee.post(url, data={f'score_{first.id}': '3', f'ack_{first.id}': '1', f'comment_{first.id}': 'SHOWN-AT-ONCE', f'score_{second.id}': '2', f'ack_{second.id}': '0', f'comment_{second.id}': 'STILL-DRAFT'})
+        review = CommitteeReview.query.filter_by(check_id=check.id).one()
+        saved = json_loads(review.scores_json)
+        self.assertIs(saved[str(first.id)]['confirmed'], True)
+        self.assertIs(saved[str(second.id)]['confirmed'], False)
+        # An Individual Test has no workflow, so the owner reads each confirmed item right away and never waits.
+        check.compliance_results_json = json.dumps([{'item_code': saved[str(first.id)]['item_code'], 'title': 't', 'standard': 'ISO42001', 'score': 2}])
+        db.session.commit()  # the comparison page lists the system's items, so the check needs a result to hang comments on
+        owner_page = self.owner_client.get(f'/check/{check.id}/comparison').get_data(as_text=True)
+        self.assertIn('SHOWN-AT-ONCE', owner_page)
+        self.assertNotIn('STILL-DRAFT', owner_page)
+        self.assertNotIn('รอกรรมการยืนยันผล', owner_page)
+        # A review saved before the flag existed has no 'confirmed' key; its items were submitted, so they show as confirmed.
+        for entry in saved.values():
+            entry.pop('confirmed')
+        review.scores_json = json.dumps(saved)
+        db.session.commit()
+        html = committee.get(url).get_data(as_text=True)
+        self.assertIn(f'name="ack_{first.id}" value="1"', html)
+        self.assertIn(f'name="ack_{second.id}" value="1"', html)
 
     def test_dashboard_form_cannot_fake_the_individual_marker(self):
         data = {'test_suite_id': str(self.suite.id), 'standard_ids': [str(self.iso.id)], 'domain_slug': 'general',

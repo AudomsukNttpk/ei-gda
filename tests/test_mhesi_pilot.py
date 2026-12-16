@@ -239,6 +239,50 @@ class OversightScope(PilotBase):
         self.assertIn(admin.get(f'/check/{a.check_id}/source/{self.b_file().id}').status_code, (302, 403))
         self.assertNotIn(self.b_file().original_filename, admin.get('/evidence').get_data(as_text=True))
 
+    def test_committee_comments_reach_owner_and_admin_only_when_confirmed(self):
+        import json
+        from models import CommitteeAssignment, CommitteeReview, DocumentCheck
+        a = self.assessment(self.case_b)
+        check = self.db.session.get(DocumentCheck, a.check_id)
+        evidence = [{'file_id': 1, 'page': 1, 'filename': 'secret-evidence.pdf', 'snippet': 's'}]
+        check.compliance_results_json = json.dumps([{'item_code': 'X-1', 'title': 't', 'standard': 'S', 'score': 2, 'evidence': evidence},
+                                                    {'item_code': 'X-2', 'title': 't', 'standard': 'S', 'score': 2, 'evidence': evidence}])
+        member = self.user('committee1')
+        assignment = CommitteeAssignment.query.filter_by(check_id=check.id, committee_user_id=member.id).first()
+        if assignment is None:
+            assignment = CommitteeAssignment(check_id=check.id, committee_user_id=member.id, is_active=True)
+            self.db.session.add(assignment)
+            self.db.session.flush()
+        self.db.session.add(CommitteeReview(assignment_id=assignment.id, committee_user_id=member.id, check_id=check.id, scores_json=json.dumps({
+            '1': {'item_code': 'X-1', 'score': 4, 'comment': 'CONFIRMED-COMMENT', 'confirmed': True},
+            '2': {'item_code': 'X-2', 'score': 1, 'comment': 'DRAFT-COMMENT', 'confirmed': False},
+            '3': {'item_code': 'X-3', 'title': 'no system result', 'standard': 'S', 'score': 3, 'comment': 'ORPHAN-COMMENT', 'confirmed': True}})))
+        a.workflow_status = 'in_review'
+        self.db.session.commit()
+        url = f'/check/{check.id}/comparison'
+        for key in ('admin', 'buu.staff'):  # still under review: nothing to read yet
+            page = self.client(key).get(url)
+            self.assertEqual(page.status_code, 200, key)
+            self.assertNotIn('CONFIRMED-COMMENT', page.get_data(as_text=True), key)
+            self.assertIn('รอกรรมการยืนยันผล', page.get_data(as_text=True), key)
+        self.assertNotIn('รอกรรมการยืนยันผล', self.client('committee1').get(url).get_data(as_text=True))  # reviewers are never made to wait
+        a.workflow_status = 'confirmed'
+        self.db.session.commit()
+        admin_page = self.client('admin').get(url).get_data(as_text=True)
+        self.assertIn('CONFIRMED-COMMENT', admin_page)
+        self.assertNotIn('รอกรรมการยืนยันผล', admin_page)
+        self.assertIn('ORPHAN-COMMENT', admin_page)  # the system never scored X-3, the committee comment still shows
+        self.assertNotIn(member.email, admin_page)  # names only: the owner and admin do not get the reviewer's address
+        self.assertNotIn('DRAFT-COMMENT', admin_page)  # unconfirmed items are the system score by default, not a committee view
+        self.assertNotIn('secret-evidence.pdf', admin_page)
+        self.assertIn(self.client('admin').get(f'/check/{check.id}').status_code, (302, 403))  # the evidence page stays closed
+        owner_page = self.client('buu.staff').get(url).get_data(as_text=True)
+        self.assertIn('CONFIRMED-COMMENT', owner_page)
+        self.assertIn('ORPHAN-COMMENT', owner_page)
+        self.assertNotIn(member.email, owner_page)
+        self.assertNotIn('secret-evidence.pdf', owner_page)  # the comparison page carries no evidence column
+        self.assertIn('CONFIRMED-COMMENT', self.client('buu.staff').get(f'/check/{check.id}').get_data(as_text=True))
+
     def test_status_only_user_opening_an_assessment_is_sent_to_the_workflow_page(self):
         a = self.assessment(self.case_b)
         for key in ('admin', 'mhesi.executive'):
