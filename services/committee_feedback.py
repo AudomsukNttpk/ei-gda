@@ -5,6 +5,23 @@ from services import workflow as wf
 from utils import json_loads
 
 
+def review_changes(old, new):
+    """Audit text for a re-saved review: each item whose score, comment or confirmation changed (comment text is not copied)."""
+    lines = []
+    for key, now in new.items():
+        before = old.get(key, {})
+        parts = []
+        if before.get('score') != now['score']:
+            parts.append(f"score {before.get('score', '-')}->{now['score']}")
+        if (before.get('comment') or '') != now['comment']:
+            parts.append('comment edited')
+        if before.get('confirmed', True) != now['confirmed']:  # no flag = saved before the flag existed = confirmed
+            parts.append(f"confirmed {before.get('confirmed', True)}->{now['confirmed']}")
+        if parts:
+            lines.append(f"{now['item_code']}: " + ', '.join(parts))
+    return lines
+
+
 def committee_feedback(check, perms):
     """Return (reviews oldest first, {item_code: [{name, score, comment, title, standard}]}, waiting) for one check.
 

@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from config import Config
 from extensions import db
-from models import CommitteeAssignment, CommitteeReview, DocumentCheck, Standard, StandardItem, Template
+from models import AuditLog, CommitteeAssignment, CommitteeReview, DocumentCheck, Standard, StandardItem, Template
 from services.catalog_update import update_catalog
 from services.domain_catalog import CORE_SUITES
 from test_v16_domain import Base, make_pdf
@@ -190,6 +190,22 @@ class IndividualTestTests(Base):
         html = committee.get(url).get_data(as_text=True)
         self.assertIn(f'name="ack_{first.id}" value="1"', html)
         self.assertIn(f'name="ack_{second.id}" value="1"', html)
+
+    def test_resaving_a_committee_review_logs_what_changed_without_the_comment_text(self):
+        self.post_upload(self.owner_client)
+        check = DocumentCheck.query.filter_by(assessment_use_case=PREFIX + 'ISO42001').one()
+        db.session.add(CommitteeAssignment(check_id=check.id, committee_user_id=self.committee.id, is_active=True))
+        db.session.commit()
+        first, second = StandardItem.query.filter_by(standard_id=self.iso.id, is_enabled=True).order_by(StandardItem.order_index).limit(2).all()
+        committee, url = self.client_for(self.committee), f'/committee/check/{check.id}/review'
+        committee.post(url, data={f'score_{first.id}': '3', f'ack_{first.id}': '1', f'score_{second.id}': '2', f'ack_{second.id}': '0'})
+        self.assertIn('first save', AuditLog.query.filter_by(action='save_committee_review').one().detail)
+        committee.post(url, data={f'score_{first.id}': '4', f'ack_{first.id}': '1', f'score_{second.id}': '2', f'ack_{second.id}': '1', f'comment_{second.id}': 'PRIVATE-TEXT'})
+        detail = AuditLog.query.filter_by(action='save_committee_review').order_by(AuditLog.id.desc()).first().detail
+        self.assertIn('score 3->4', detail)
+        self.assertIn('confirmed False->True', detail)
+        self.assertIn('comment edited', detail)
+        self.assertNotIn('PRIVATE-TEXT', detail)
 
     def test_dashboard_form_cannot_fake_the_individual_marker(self):
         data = {'test_suite_id': str(self.suite.id), 'standard_ids': [str(self.iso.id)], 'domain_slug': 'general',

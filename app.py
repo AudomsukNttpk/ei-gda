@@ -20,7 +20,7 @@ from services.domain_catalog import CORE_SUITES
 from services.scoring_service import run_hybrid_compliance, build_evidence_map
 from services.standards_catalog import load_catalog, standard_metadata, item_metadata
 from services.report_service import generate_system_report, generate_committee_report
-from services.committee_feedback import committee_feedback
+from services.committee_feedback import committee_feedback, review_changes
 from governance_routes import bp as governance_bp
 from pilot_routes import bp as pilot_bp
 from services import access_policy as ap
@@ -870,9 +870,13 @@ def create_app():
                     'confirmed': request.form.get(f"ack_{item['item_id']}") == '1'
                 }
             comments = request.form.get('comments', '')
-            if not review:
+            first_save = review is None
+            if first_save:
                 review = CommitteeReview(assignment_id=assignment.id, committee_user_id=session['user_id'], check_id=check.id)
                 db.session.add(review)
+            # The save overwrites the earlier scores, so the audit line is the only history of what was changed.
+            changes = [] if first_save else review_changes(json_loads(review.scores_json, default={}), score_map)
+            overall_changed = not first_save and (review.comments or '') != comments
             review.scores_json = json_dumps(score_map)
             review.comments = comments
             report_path = os.path.join(app.config['REPORT_FOLDER'], f'committee_report_{check.id}_{session["user_id"]}.pdf')
@@ -885,7 +889,10 @@ def create_app():
             except Exception as e:
                 flash(f'Committee report warning: {e}', 'warning')
             db.session.commit()
-            write_log('save_committee_review', 'committee_review', review.id, f'check={check.id}')
+            confirmed_count = sum(1 for x in score_map.values() if x['confirmed'])
+            write_log('save_committee_review', 'committee_review', review.id,
+                      f"check={check.id}; confirmed={confirmed_count}/{len(score_map)}; " + ('first save' if first_save else
+                      f"overall comment {'edited' if overall_changed else 'unchanged'}; {len(changes)} item(s) changed: " + ' | '.join(changes)))
             flash('Committee review saved.', 'success')
             return redirect(url_for('committee_review', check_id=check.id))
         # Graph data for committee: system score versus committee score by standard.
