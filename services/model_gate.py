@@ -46,6 +46,11 @@ def provider_for(classification):
     return 'gemini' if (classification or '').lower() == 'open' else 'local_model'
 
 
+def open_goes_external():
+    """True when a document classed Open would be sent to an outside service (Gemini); false when OPEN_USES_LOCAL_MODEL keeps it in-house."""
+    return provider_for('open') == 'gemini'
+
+
 def effective_labels(file_row, check=None):
     """Return (disclosure_class, personal_level) for one file, deriving legacy values when needed."""
     disclosure = file_row.disclosure_class
@@ -84,6 +89,12 @@ def authorize(files, provider, check=None, assessment=None):
     if provider not in PROVIDERS:
         return False, ['ผู้ให้บริการโมเดลไม่อยู่ในรายการที่อนุญาต']
     supported = set(current_app.config.get('SUPPORTED_DISCLOSURE_CLASSES') or ())
+    if provider == 'gemini' and assessment is not None:
+        from services.classification import external_consent_recorded
+        if not external_consent_recorded(assessment):
+            # The owner is only asked when documents would leave the organization. If the system was local-only when this work was
+            # classified and was switched to Gemini later, the question was never asked.
+            reasons.append('งานนี้: เจ้าของงานยังไม่ได้ยืนยันว่ายอมให้ส่งเอกสารให้ Google Gemini (นอกองค์กร)')
     round_scope = None
     if assessment is not None and assessment.round_id:
         from models import AssessmentRound

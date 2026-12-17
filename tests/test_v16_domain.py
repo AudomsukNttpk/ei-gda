@@ -333,6 +333,23 @@ class EvidenceTests(Base):
         self.assertEqual(assessment.data_classification, 'open')
         self.assertIn('open', self.audit_rows(assessment)[-1].detail)
 
+    def test_step2_does_not_ask_for_gemini_consent_when_open_documents_stay_in_house(self):
+        client = self.client_for(self.owner)
+        client.post('/assessments/new', data={'name': 'Local', 'organization_name': 'Org', 'domain_slug': 'general', 'org_type': 'GEN.ORG.PUBLIC'})
+        assessment = DomainAssessment.query.order_by(DomainAssessment.id.desc()).first()
+        form = {'use_case': 'GEN.UC.ASSISTANT', 'functional_area': 'GEN.FA.OPS', 'data_categories': ['GEN.DATA.PUBLIC'], 'decision_impact': 'assistive'}
+        with patch.object(Config, 'OPEN_USES_LOCAL_MODEL', True):
+            page = client.get(f'/assessments/{assessment.id}/step/2').get_data(as_text=True)
+            self.assertNotIn('Google Gemini', page)  # the page must not claim a destination the run will not use
+            self.assertNotIn('id="ack_external"', page)
+            self.assertIn('โมเดลภายในองค์กรเท่านั้น', page)
+            response = client.post(f'/assessments/{assessment.id}/step/2', data=form)  # no confirmation needed
+            self.assertTrue(response.location.endswith('/step/3'))
+            db.session.refresh(assessment)
+            self.assertEqual(assessment.data_classification, 'open')
+            self.assertNotIn('owner confirmed external', self.audit_rows(assessment)[-1].detail)
+            self.assertNotIn('Google Gemini', client.get(f'/assessments/{assessment.id}/step/6').get_data(as_text=True))
+
     def test_step2_classification_follows_the_data_categories(self):
         client = self.client_for(self.owner)
         cases = [
@@ -647,6 +664,9 @@ class OrchestrationTests(Base):
     def test_open_routes_to_gemini_and_never_falls_back(self):
         profile = {'org_type': 'GEN.ORG.PRIVATE', 'use_case': 'GEN.UC.ASSISTANT', 'data_categories': ['GEN.DATA.PUBLIC'], 'decision_impact': 'assistive', 'flags': {}}
         assessment = self.assessment('general', profile, classification='open')
+        from services.classification import record_external_consent
+        record_external_consent(assessment, 'test')  # an open assessment always carries the owner's confirmation
+        db.session.commit()
         client = self.client_for(self.owner)
         self.upload(client, assessment, 'AI policy governance and risk assessment')
         with patch('services.domain_orchestrator.gemini_enabled', return_value=True), patch('services.domain_orchestrator.score_with_gemini', return_value={'used': False, 'error': 'down', 'items': []}) as gemini, patch('services.domain_orchestrator.score_with_local_model') as local:
@@ -656,6 +676,47 @@ class OrchestrationTests(Base):
         db.session.refresh(assessment)
         self.assertIn('down', assessment.run_note)
         self.assertTrue(DomainFinding.query.filter_by(assessment_id=assessment.id, method='evidence_only').first())
+
+    def test_work_classified_while_local_only_needs_the_owners_consent_before_gemini_gets_it(self):
+        from services.classification import external_consent_recorded
+        profile = {'org_type': 'GEN.ORG.PRIVATE', 'use_case': 'GEN.UC.ASSISTANT', 'data_categories': ['GEN.DATA.PUBLIC'], 'decision_impact': 'assistive', 'flags': {}}
+        assessment = self.assessment('general', profile, classification='open')  # classified while local-only: no consent was asked, none recorded
+        client = self.client_for(self.owner)
+        self.upload(client, assessment, 'AI policy governance and risk assessment')
+        self.assertFalse(external_consent_recorded(assessment))
+        run, consent = f'/assessments/{assessment.id}/run', f'/assessments/{assessment.id}/external-consent'
+        with patch.object(Config, 'OPEN_USES_LOCAL_MODEL', False), patch('services.domain_orchestrator.gemini_enabled', return_value=True), \
+                patch('services.domain_orchestrator.score_with_gemini', return_value={'used': True, 'items': []}) as gemini, \
+                patch('services.domain_orchestrator.score_with_local_model') as local:
+            client.post(run)
+            gemini.assert_not_called()  # the system now sends open documents to Gemini, but the owner never agreed to that
+            local.assert_not_called()
+            self.assertIn('id="externalConsent"', client.get(f'/assessments/{assessment.id}/step/6').get_data(as_text=True))
+            client.post(consent, data={})  # no tick: nothing is recorded
+            self.assertFalse(external_consent_recorded(assessment))
+            self.assertEqual(client.post(consent, data={'ack_external': '1'}).status_code, 302)
+            self.assertTrue(external_consent_recorded(assessment))
+            self.assertNotIn('id="externalConsent"', client.get(f'/assessments/{assessment.id}/step/6').get_data(as_text=True))
+            client.post(run)
+            gemini.assert_called_once()
+        with patch.object(Config, 'OPEN_USES_LOCAL_MODEL', True):  # local-only: nobody is asked for anything
+            self.assertNotIn('id="externalConsent"', client.get(f'/assessments/{assessment.id}/step/6').get_data(as_text=True))
+            self.assertEqual(client.post(consent, data={'ack_external': '1'}).status_code, 400)
+
+    def test_step2_records_consent_when_the_classification_was_already_open(self):
+        from services.classification import external_consent_recorded
+        client = self.client_for(self.owner)
+        client.post('/assessments/new', data={'name': 'Flip', 'organization_name': 'Org', 'domain_slug': 'general', 'org_type': 'GEN.ORG.PUBLIC'})
+        assessment = DomainAssessment.query.order_by(DomainAssessment.id.desc()).first()
+        form = {'use_case': 'GEN.UC.ASSISTANT', 'functional_area': 'GEN.FA.OPS', 'data_categories': ['GEN.DATA.PUBLIC'], 'decision_impact': 'assistive'}
+        with patch.object(Config, 'OPEN_USES_LOCAL_MODEL', True):
+            client.post(f'/assessments/{assessment.id}/step/2', data=form)
+        db.session.refresh(assessment)
+        self.assertEqual(assessment.data_classification, 'open')
+        self.assertFalse(external_consent_recorded(assessment))
+        with patch.object(Config, 'OPEN_USES_LOCAL_MODEL', False):  # switched to Gemini, then the owner saves step 2 again and ticks the box
+            client.post(f'/assessments/{assessment.id}/step/2', data={**form, 'ack_external': '1'})
+        self.assertTrue(external_consent_recorded(assessment))  # even though open -> open changed nothing
 
     def test_invented_control_from_model_is_ignored(self):
         assessment = self.assessment()

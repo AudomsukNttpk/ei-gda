@@ -24,7 +24,8 @@ from services import access_policy as ap
 from services import workflow as wf
 from services.committee_feedback import committee_feedback
 from services.file_safety import inspect_pdf
-from services.model_gate import DISCLOSURE_LABELS, PERSONAL_LABELS
+from services.classification import external_consent_recorded, record_external_consent
+from services.model_gate import DISCLOSURE_LABELS, PERSONAL_LABELS, open_goes_external
 from services.pdf_service import extract_pages_from_pdf
 from utils import json_dumps, json_loads, login_required
 
@@ -342,7 +343,7 @@ def _step_context(assessment, number):
                'editable': is_owner(assessment) and wf.org_can_modify(assessment) and not assessment.config_snapshot_json,
                'editable_evidence': is_owner(assessment) and wf.org_can_modify(assessment), 'wf_labels': wf.STATUS_LABELS,
                'disclosure_labels': DISCLOSURE_LABELS, 'personal_labels': PERSONAL_LABELS, 'supported_classes': current_app.config.get('SUPPORTED_DISCLOSURE_CLASSES', ()),
-               'is_owner': is_owner(assessment), 'can_review': can_review(assessment), 'status_labels': STATUS_LABELS,
+               'is_owner': is_owner(assessment), 'can_review': can_review(assessment), 'status_labels': STATUS_LABELS, 'open_external': open_goes_external(),
                'domain_profile': next((p for p in list_profiles(db.session) if p.slug == assessment.domain_slug), None)}
     if number == 1:
         profiles = list_profiles(db.session)
@@ -355,6 +356,7 @@ def _step_context(assessment, number):
         # Read-only on purpose: any role that may view this page must not change the assessment by opening it.
         context['classification'] = _effective_classification(assessment, pack, profile)
         context['classification_changes'] = context['classification'] != assessment.data_classification
+        context['external_consent_missing'] = open_goes_external() and context['classification'] == 'open' and not external_consent_recorded(assessment)
     if number == 3:
         # Where each Test Suite comes from: the laws and standards behind its controls, in first-seen order.
         config = context['config']
@@ -504,14 +506,17 @@ def save_step2(assessment_id):
                    data_categories=[c for c in categories if c in valid_cats], decision_impact=impact if impact in IMPACT_ORDER else None, lifecycle_stage=request.form.get('lifecycle_stage', '')[:60], flags=flags)
     assessment.profile_json = json_dumps(profile)
     derived = _derived_classification(assessment, pack, profile)
-    if not errors and derived == 'open' and request.form.get('ack_external') != '1':
+    if not errors and derived == 'open' and open_goes_external() and request.form.get('ack_external') != '1':
         errors.append('เลือกเฉพาะข้อมูลระดับ public เอกสารหลักฐานจะถูกส่งให้ Google Gemini นอกองค์กร กรุณาติ๊กรับทราบ')
     if errors:
         db.session.commit()
         flash(' · '.join(errors), 'warning')
         return redirect(url_for('gov.step', assessment_id=assessment.id, number=2))
     if derived:
-        _set_classification(assessment, derived, 'step2' + (' (owner confirmed external)' if derived == 'open' else ''))
+        external = derived == 'open' and open_goes_external()
+        _set_classification(assessment, derived, 'step2' + (' (owner confirmed external)' if external else ''))
+        if external:
+            record_external_consent(assessment, 'step2')  # adds the mark only if still missing, e.g. the classification did not change after the system switched to Gemini
     assessment.current_step = max(assessment.current_step or 1, 3)
     db.session.commit()
     return redirect(url_for('gov.step', assessment_id=assessment.id, number=3))
@@ -905,6 +910,23 @@ def evidence_library():
 
 
 # ---------------------------------------------------------------- run and results
+@bp.route('/assessments/<int:assessment_id>/external-consent', methods=['POST'])
+@login_required(role='user')
+def confirm_external(assessment_id):
+    """For work classified while the system was local-only: the owner confirms, after the fact, that Gemini may receive the documents."""
+    assessment = get_assessment_or_403(assessment_id)
+    owner_or_403(assessment)
+    if not open_goes_external() or _effective_classification(assessment) != 'open':
+        abort(400)
+    if request.form.get('ack_external') != '1':
+        flash('กรุณาติ๊กรับทราบก่อน', 'warning')
+        return redirect(url_for('gov.step', assessment_id=assessment.id, number=6))
+    record_external_consent(assessment, 'step6')
+    db.session.commit()
+    flash('บันทึกการยืนยันแล้ว', 'success')
+    return redirect(url_for('gov.step', assessment_id=assessment.id, number=6))
+
+
 @bp.route('/assessments/<int:assessment_id>/run', methods=['POST'])
 @login_required(role='user')
 def run(assessment_id):

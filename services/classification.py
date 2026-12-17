@@ -4,7 +4,7 @@ Open (Google Gemini, outside the organization) exists only when the owner confir
 (internal model only). Every path that can send documents to a model goes through ensure_classification, so a stored value that is
 too weak, or missing, can never reach a provider.
 """
-from flask import session
+from flask import has_request_context, session
 
 from extensions import db
 from models import AuditLog, DocumentCheck, DocumentFile
@@ -64,6 +64,25 @@ def set_classification(assessment, value, source):
     if previous != value:
         db.session.add(AuditLog(user_id=session.get('user_id'), actor_email=session.get('email'), action='domain_assessment_classification',
                                 target_type='domain_assessment', target_id=str(assessment.id), detail=f'{previous or "-"} -> {value} ({source})'[:15000]))
+
+
+CONSENT_MARK = 'owner confirmed external'
+
+
+def external_consent_recorded(assessment):
+    """Did the owner confirm that this assessment's documents may go to an outside model? The mark is in the audit log: older work wrote it with the classification, newer work with record_external_consent."""
+    return AuditLog.query.filter(AuditLog.target_type == 'domain_assessment', AuditLog.target_id == str(assessment.id),
+                                 AuditLog.action == 'domain_assessment_classification', AuditLog.detail.like(f'%{CONSENT_MARK}%')).first() is not None
+
+
+def record_external_consent(assessment, source):
+    """Write the owner's confirmation once. Does not commit."""
+    if external_consent_recorded(assessment):
+        return
+    acting = session if has_request_context() else {}
+    db.session.add(AuditLog(user_id=acting.get('user_id'), actor_email=acting.get('email'), action='domain_assessment_classification',
+                            target_type='domain_assessment', target_id=str(assessment.id),
+                            detail=f'{assessment.data_classification or "-"} -> {assessment.data_classification or "-"} ({source}; {CONSENT_MARK})'))
 
 
 def ensure_classification(assessment):

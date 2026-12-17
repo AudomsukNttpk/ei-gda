@@ -655,6 +655,8 @@ class ModelGate(PilotBase):
         # This test is about a public document: give the case public data, the only data that may be open.
         a.profile_json = json_dumps({**json_loads(a.profile_json, default={}), 'data_categories': ['HED.DATA.PUBLISHED']})
         a.data_classification = 'open'
+        from services.classification import record_external_consent
+        record_external_consent(a, 'test')  # an open assessment always carries the owner's confirmation
         self.db.session.commit()
         staff = self.client('buu.staff')
         with patch('services.domain_orchestrator.gemini_enabled', return_value=True), patch('services.domain_orchestrator.local_model_enabled', return_value=True), \
