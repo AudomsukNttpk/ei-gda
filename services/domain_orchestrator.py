@@ -314,6 +314,8 @@ def run_assessment(assessment, include_core=False):
     active = [c for c in config['controls'] if c['final_status'] != 'not_applicable']
     items, evidence_map = _score_items(config, active, all_located)
     analysis_text = combine_documents_for_analysis(files, json_loads) if files else ''
+    # The model call takes a minute or more. Commit first so SQLite's single write lock is not held while waiting, which froze every other writer with a 500.
+    db.session.commit()
     provider, model_result = _call_model(assessment, analysis_text, items, evidence_map, config)
     model_used = bool(model_result.get('used'))
     valid_ids = {i['item_code'] for i in items}

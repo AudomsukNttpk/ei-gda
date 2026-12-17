@@ -155,6 +155,59 @@ class TimeZoneDisplay(PilotBase):
         self.assertEqual(offenders, [], 'use |localtime instead of strftime so the page shows Thai time')
 
 
+class ModelCallHoldsNoWriteLock(PilotBase):
+    """A minute-long model call must not sit inside an open write transaction (SQLite would block every other writer)."""
+
+    def test_no_transaction_is_open_while_the_model_runs_and_submit_stays_one_commit(self):
+        from services import domain_orchestrator as orch
+        seen = {}
+        real = orch._call_model
+
+        def spy(*args, **kwargs):
+            seen['in_transaction'] = self.db.session().in_transaction()
+            seen['status'] = self.assessment(a.id).workflow_status
+            return real(*args, **kwargs)
+
+        a = self.assessment(self.case_b)
+        with patch.object(orch, '_call_model', side_effect=spy):
+            self.submit_b()
+        self.assertEqual(seen.get('in_transaction'), False, 'the write transaction must be committed before the model is called')
+        self.assertEqual(seen.get('status'), 'draft')  # the status change had not happened yet, so it cannot be half-applied if the call fails
+        self.assertEqual(self.assessment(a.id).workflow_status, 'submitted')
+
+    def _model_calls_during(self, fn):
+        from services import domain_orchestrator as orch
+        calls = []
+        real = orch._call_model
+
+        def spy(*args, **kwargs):
+            calls.append(1)
+            return real(*args, **kwargs)
+
+        with patch.object(orch, '_call_model', side_effect=spy):
+            response = fn()
+        return response, len(calls)
+
+    def test_a_refused_submit_or_resubmit_never_starts_the_model(self):
+        a = self.assessment(self.case_b)
+        owner = self.client('buu.staff')
+        # Stale version on a draft: refused with 409 and no model run.
+        r, calls = self._model_calls_during(lambda: self.post(owner, f'/assessments/{a.id}/workflow/submit', version=a.workflow_version + 5))
+        self.assertEqual((r.status_code, calls), (409, 0))
+        self.submit_b(); self.assign_b(); self.start_b()
+        a = self.assessment(a.id)
+        # Wrong status (already in review): submit and resubmit are both refused with 400 and no model run.
+        for action in ('submit', 'resubmit'):
+            r, calls = self._model_calls_during(lambda: self.post(owner, f'/assessments/{a.id}/workflow/{action}', version=a.workflow_version))
+            self.assertEqual((r.status_code, calls), (400, 0), action)
+        a.workflow_status = 'confirmed'
+        self.db.session.commit()
+        a = self.assessment(a.id)
+        r, calls = self._model_calls_during(lambda: self.post(owner, f'/assessments/{a.id}/workflow/submit', version=a.workflow_version))
+        self.assertEqual((r.status_code, calls), (400, 0))
+        self.assertEqual(self.assessment(a.id).workflow_status, 'confirmed')
+
+
 class CrossOrganizationIsolation(PilotBase):
     """University A cannot open, view, search or export university B's evidence, even with direct links."""
 

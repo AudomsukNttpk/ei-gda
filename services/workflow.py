@@ -82,14 +82,20 @@ def notify(user_ids, kind, title, link):
         db.session.add(Notification(user_id=user_id, kind=kind, title=title[:255], link=link))
 
 
-def _move(assessment, expected_version, allowed_from, to_status, extra=None):
-    """Atomic compare-and-set on (status, version). Raises WorkflowConflict if another screen won."""
-    from models import DomainAssessment
+def _check_can_move(assessment, expected_version, allowed_from):
+    """The cheap half of _move: the version and status checks. Callers that do slow work first (a model run) call this before it, so a stale or wrong-state request is refused at once."""
     current = assessment.workflow_status or 'draft'
     if expected_version is None or int(expected_version) != (assessment.workflow_version or 0):
         raise WorkflowConflict('ข้อมูลถูกเปลี่ยนจากหน้าจออื่นแล้ว กรุณาโหลดหน้าใหม่ก่อนดำเนินการ')
     if current not in allowed_from:
         raise WorkflowError(f'ทำรายการนี้ไม่ได้ในสถานะ "{STATUS_LABELS.get(current, current)}"')
+    return current
+
+
+def _move(assessment, expected_version, allowed_from, to_status, extra=None):
+    """Atomic compare-and-set on (status, version). Raises WorkflowConflict if another screen won."""
+    from models import DomainAssessment
+    current = _check_can_move(assessment, expected_version, allowed_from)
     values = {'workflow_status': to_status, 'workflow_version': DomainAssessment.workflow_version + 1, 'updated_at': datetime.utcnow()}
     values.update(extra or {})
     status_clause = DomainAssessment.workflow_status.is_(None) if assessment.workflow_status is None else DomainAssessment.workflow_status == assessment.workflow_status
@@ -183,8 +189,9 @@ def submit(assessment, expected_version, note=''):
         raise WorkflowError('ต้องยืนยันขอบเขต Control ก่อนส่ง')
     from services.classification import ensure_classification
     ensure_classification(assessment)  # an older draft without a classification is settled here, not blocked
+    _check_can_move(assessment, expected_version, ('draft',))  # refuse a stale or wrong-state request before the minute-long model run, not after
+    _refresh_system_result(assessment)  # before the move: it commits ahead of the slow model call, and the status change must stay in one commit with its revision and event
     _move(assessment, expected_version, ('draft',), 'submitted', {'submitted_at': datetime.utcnow()})
-    _refresh_system_result(assessment)
     row = _new_revision(assessment, note)
     _event(assessment, 'submit', 'draft', 'submitted', note, row.revision_no)
     notify(_round_coordinators(assessment), 'submitted', f'มีงานส่งใหม่: {assessment.name}', _link(assessment))
@@ -299,8 +306,9 @@ def resubmit(assessment, expected_version, note=''):
     missing = [r.control_id for r in open_rows if not (r.response_note or '').strip()]
     if missing:
         raise WorkflowError('กรุณาชี้แจงทุกประเด็นที่เปิดอยู่ก่อนส่งฉบับแก้ไข: ' + ', '.join(missing))
+    _check_can_move(assessment, expected_version, ('changes_requested',))
+    _refresh_system_result(assessment)  # before the move, for the same reason as in submit
     _move(assessment, expected_version, ('changes_requested',), 'resubmitted')
-    _refresh_system_result(assessment)
     row = _new_revision(assessment, note, {str(r.id): r.response_note for r in open_rows})
     for issue in open_rows:
         issue.status, issue.responded_in_revision, issue.version = 'responded', row.revision_no, (issue.version or 0) + 1
