@@ -19,6 +19,7 @@
 <div class="page-hero">
   <h1>Committee Review Workspace</h1>
   <p>Review the original evidence, compare system maturity scores, adjust each item on the 0–5 scale, and record item-level comments.</p>
+  {% if wf_assessment %}<p class="small-note">การบันทึกหน้านี้ไม่เปลี่ยนสถานะงาน ต้องไปกด "เริ่มทบทวน" และ "ยืนยันผล" ที่ <a href="{{ url_for('pilot.workflow', assessment_id=wf_assessment.id) }}">หน้าส่งงานและติดตาม</a> เจ้าของงานจะเห็นคอมเมนต์เฉพาะข้อที่ติ๊กยืนยัน และหลังยืนยันผลเท่านั้น</p>{% endif %}
 </div>
 
 <div class="row g-3 mb-3">

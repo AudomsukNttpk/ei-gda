@@ -285,6 +285,87 @@ class OversightScope(PilotBase):
         self.assertNotIn('secret-evidence.pdf', owner_page)  # the comparison page carries no evidence column
         self.assertIn('CONFIRMED-COMMENT', self.client('buu.staff').get(f'/check/{check.id}').get_data(as_text=True))
 
+    def _committee_review(self, scores):
+        """Seed committee1's review for case B's check; scores = {item_code: (score, comment, confirmed)}."""
+        import json
+        from models import CommitteeAssignment, CommitteeReview
+        a = self.assessment(self.case_b)
+        member = self.user('committee1')
+        assignment = CommitteeAssignment.query.filter_by(check_id=a.check_id, committee_user_id=member.id).first()
+        if assignment is None:
+            assignment = CommitteeAssignment(check_id=a.check_id, committee_user_id=member.id, is_active=True)
+            self.db.session.add(assignment)
+            self.db.session.flush()
+        self.db.session.add(CommitteeReview(assignment_id=assignment.id, committee_user_id=member.id, check_id=a.check_id, comments='OVERALL-NOTE',
+                                            scores_json=json.dumps({str(i): {'item_code': c, 'title': 't-' + c, 'score': v[0], 'comment': v[1], 'confirmed': v[2]}
+                                                                    for i, (c, v) in enumerate(scores.items(), 1)})))
+        a.summary_json = ('{"risk": {"status": "pass", "inherent": "low"}, "critical_gate": {"open": [], "status": "passed", "total": 0}, "pending_review": 0, '
+                          '"compliance": {}, "confidence": {"high": 0, "medium": 0, "low": 0}, "rubric": {}, "suites": [], "maturity_label": "-"}')
+        a.workflow_status = 'in_review'
+        self.db.session.commit()
+        return a
+
+    def test_results_page_shows_committee_review_to_owner_only_after_confirm(self):
+        a = self._committee_review({'X-1': (1, 'LOW-COMMENT', True), 'X-2': (5, 'HIGH-COMMENT', True), 'X-3': (1, 'DRAFT-COMMENT', False)})
+        url = f'/assessments/{a.id}/results'
+        page = self.client('buu.staff').get(url)
+        self.assertEqual(page.status_code, 200)
+        text = page.get_data(as_text=True)
+        self.assertIn('รอกรรมการยืนยันผล', text)
+        for hidden in ('LOW-COMMENT', 'HIGH-COMMENT', 'OVERALL-NOTE'):
+            self.assertNotIn(hidden, text)
+        a.workflow_status = 'confirmed'
+        self.db.session.commit()
+        text = self.client('buu.staff').get(url).get_data(as_text=True)
+        self.assertNotIn('รอกรรมการยืนยันผล', text)
+        self.assertIn('OVERALL-NOTE', text)
+        self.assertIn('LOW-COMMENT', text)          # score 1 of 5: needs fixing
+        self.assertNotIn('HIGH-COMMENT', text)      # score 5 is not a to-fix item
+        self.assertNotIn('DRAFT-COMMENT', text)     # not ticked, so not sent to the owner
+
+    def test_workflow_page_never_shows_committee_comments_to_status_only_roles(self):
+        a = self._committee_review({'X-1': (1, 'LOW-COMMENT', True)})
+        for status in ('in_review', 'confirmed'):
+            a.workflow_status = status
+            self.db.session.commit()
+            for key in ('admin', 'ops.coordinator', 'mhesi.executive'):
+                page = self.client(key).get(f'/assessments/{a.id}/workflow')
+                self.assertEqual(page.status_code, 200, (key, status))
+                self.assertNotIn('LOW-COMMENT', page.get_data(as_text=True), (key, status))
+
+    def test_confirm_form_warns_when_committee_has_not_sent_results(self):
+        import json
+        from models import CommitteeAssignment
+        a = self.assessment(self.case_b)
+        self.db.session.add(CommitteeAssignment(check_id=a.check_id, committee_user_id=self.user('committee1').id, is_active=True))
+        a.workflow_status = 'in_review'
+        self.db.session.commit()
+        self.assertIn('ยังไม่มีกรรมการส่งคะแนนรายข้อมาตรฐานเลย', self.client('committee1').get(f'/assessments/{a.id}/workflow').get_data(as_text=True))
+        a = self._committee_review({'X-1': (3, 'c', True), 'X-2': (3, 'c', False)})
+        self.db.session.get(__import__('models').DocumentCheck, a.check_id).compliance_results_json = json.dumps(
+            [{'item_code': 'X-1', 'score': 2}, {'item_code': 'X-2', 'score': 2}])
+        self.db.session.commit()
+        page = self.client('committee1').get(f'/assessments/{a.id}/workflow').get_data(as_text=True)
+        self.assertNotIn('ยังไม่มีกรรมการส่งคะแนนรายข้อมาตรฐานเลย', page)
+        self.assertIn('ส่งผลแล้ว 1 จาก 2 ข้อ', page)  # X-2 is not ticked, so it does not count
+        self.db.session.get(__import__('models').DocumentCheck, a.check_id).compliance_results_json = json.dumps([{'item_code': 'X-1', 'score': 2}])
+        self.db.session.commit()
+        self.assertNotIn('ส่งผลแล้ว', self.client('committee1').get(f'/assessments/{a.id}/workflow').get_data(as_text=True))  # all sent: no warning
+
+    def test_results_page_has_no_waiting_box_while_owner_still_edits(self):
+        a = self._committee_review({'X-1': (1, 'LOW-COMMENT', True)})
+        a.workflow_status = 'draft'
+        self.db.session.commit()
+        self.assertNotIn('รอกรรมการยืนยันผล', self.client('buu.staff').get(f'/assessments/{a.id}/results').get_data(as_text=True))
+
+    def test_committee_hint_is_only_for_checks_in_the_workflow(self):
+        a = self._committee_review({'X-1': (1, 'c', True)})
+        url = f'/committee/check/{a.check_id}/review'
+        self.assertIn(f'/assessments/{a.id}/workflow', self.client('committee1').get(url).get_data(as_text=True))
+        a.organization_id, a.workflow_status = None, None
+        self.db.session.commit()
+        self.assertNotIn(f'/assessments/{a.id}/workflow', self.client('committee1').get(url).get_data(as_text=True))
+
     def test_reports_page_lists_only_work_the_viewer_may_open(self):
         a = self.assessment(self.case_b)
         a.summary_json = '{"risk": {"status": "pass"}, "critical_gate": {"open": []}, "pending_review": 0}'

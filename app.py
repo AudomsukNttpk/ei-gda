@@ -24,6 +24,7 @@ from services.committee_feedback import committee_feedback, review_changes
 from governance_routes import bp as governance_bp
 from pilot_routes import bp as pilot_bp
 from services import access_policy as ap
+from services import workflow as wf
 from services import model_gate
 from services.file_safety import inspect_pdf
 from services.thaid_service import (init_thaid, is_configured as thaid_is_configured, authorize_redirect as thaid_authorize_redirect, exchange_code_and_get_profile, normalize_profile, remember_token, revoke_token)
@@ -915,9 +916,12 @@ def create_app():
                     'system': round(sum(sys_scores)/len(sys_scores), 2),
                     'committee': round(sum(com_scores)/len(com_scores), 2)
                 })
+        wf_assessment = ap.assessment_for_check(check)
+        if wf_assessment is not None and not wf.in_workflow(wf_assessment):
+            wf_assessment = None  # legacy check: no workflow page to send the committee to
         return render_template('committee/review.html', assignment=assignment, check=check, source_files=source_files, all_items=all_items,
                                existing_scores=existing_scores, review=review, system_by_code=system_by_code,
-                               graph_rows=graph_rows)
+                               graph_rows=graph_rows, wf_assessment=wf_assessment)
 
     @app.route('/committee/check/<int:check_id>/source-pdf')
     @login_required(role='committee')

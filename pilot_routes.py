@@ -13,6 +13,7 @@ from models import (AISystem, AssessmentRound, AuditLog, CommitteeAssignment, Cr
                     RevisionRequest, RoundParticipation, SubmissionRevision, User, WorkflowEvent)
 from services import access_policy as ap
 from services import workflow as wf
+from services.committee_feedback import committee_feedback
 from services.domain_catalog import content_hash, get_pack
 from services.domain_orchestrator import current_config
 from utils import json_dumps, json_loads, login_required
@@ -348,7 +349,11 @@ def _workflow_context(a):
     editors = [m.user for m in OrganizationMembership.query.filter(OrganizationMembership.organization_id == a.organization_id,
                                                                    OrganizationMembership.role.in_(ap.EDITOR_ROLES), OrganizationMembership.is_active.is_(True)).all()] if a.organization_id else []
     files = DocumentFile.query.filter_by(check_id=a.check_id).order_by(DocumentFile.id).all() if a.check_id and ap.READ_SOURCE in perms else []
-    return {'a': a, 'perms': perms, 'issues': issues, 'revisions': [(r, json_loads(r.diff_json, default={}), json_loads(r.files_json, default=[])) for r in revisions],
+    review_progress = None  # reviewers only: how much of the committee's scoring is submitted, as a warning before "confirm"
+    if ap.REVIEW in perms and a.check is not None and a.workflow_status in wf.REVIEWING_STATES:
+        reviews, by_item, _ = committee_feedback(a.check, perms)
+        review_progress = {'reviews': len(reviews), 'sent': len(by_item), 'total': len(json_loads(a.check.compliance_results_json, default=[]))}
+    return {'a': a, 'perms': perms, 'review_progress': review_progress, 'issues': issues, 'revisions': [(r, json_loads(r.diff_json, default={}), json_loads(r.files_json, default=[])) for r in revisions],
             'events': events, 'assignments': assignments, 'users': users, 'config': config, 'findings': findings, 'controls': controls, 'editors': editors,
             'files': files, 'committee': User.query.filter_by(role='committee', is_active=True).order_by(User.full_name).all() if ap.ASSIGN in perms else [],
             'summary': json_loads(a.summary_json, default={}) if ap.VIEW in perms else {}, 'uid': session.get('user_id'),

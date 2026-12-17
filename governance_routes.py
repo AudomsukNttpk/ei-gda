@@ -22,6 +22,7 @@ from services.domain_orchestrator import (current_config, decisions_for, ensure_
 from services.domain_rubric import REVIEWED, clamp_level
 from services import access_policy as ap
 from services import workflow as wf
+from services.committee_feedback import committee_feedback
 from services.file_safety import inspect_pdf
 from services.model_gate import DISCLOSURE_LABELS, PERSONAL_LABELS
 from services.pdf_service import extract_pages_from_pdf
@@ -925,6 +926,28 @@ def run(assessment_id):
     return redirect(url_for('gov.results', assessment_id=assessment.id))
 
 
+LOW_COMMITTEE_SCORE = 2  # items the committee scored at or below this (0-5) go in the "needs fixing" list
+
+
+def _committee_box(assessment):
+    """What the owner may read from the committee. Goes through committee_feedback so nothing leaks before confirm."""
+    check = assessment.check
+    if check is None or assessment.workflow_status in wf.EDITABLE_STATES:  # still with the owner: no committee to wait for
+        return None
+    reviews, by_item, waiting = committee_feedback(check, ap.check_permissions(check))
+    if waiting:
+        return {'waiting': True, 'check_id': check.id}
+    if not reviews:
+        return None
+    items = []
+    for code, entries in by_item.items():
+        avg = round(sum(e['score'] for e in entries) / len(entries), 2)
+        if avg <= LOW_COMMITTEE_SCORE:
+            items.append({'code': code, 'title': entries[0]['title'], 'avg': avg, 'comments': [e for e in entries if e['comment']]})
+    items.sort(key=lambda x: (x['avg'], x['code']))
+    return {'waiting': False, 'check_id': check.id, 'items': items, 'overall': [(r.committee.full_name if r.committee else 'Committee', r.comments) for r in reviews if r.comments]}
+
+
 def _result_context(assessment):
     config = current_config(assessment)
     summary = json_loads(assessment.summary_json, default={})
@@ -950,7 +973,7 @@ def results(assessment_id):
     if not assessment.summary_json:
         flash('ยังไม่มีผลประเมิน', 'info')
         return redirect(url_for('gov.assessment_resume', assessment_id=assessment.id)) if assessment.current_step < 7 else redirect(url_for('gov.step', assessment_id=assessment.id, number=6))
-    return render_template('gov/results.html', **_result_context(assessment))
+    return render_template('gov/results.html', committee_box=_committee_box(assessment), **_result_context(assessment))
 
 
 @bp.route('/assessments/<int:assessment_id>/findings/<int:finding_id>/review', methods=['POST'])
