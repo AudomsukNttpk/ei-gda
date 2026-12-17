@@ -51,3 +51,6 @@ backups/
 
 # MHESI pilot DEMO data
 demo/
+
+# graphify knowledge-graph output
+graphify-out/
