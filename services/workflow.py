@@ -16,7 +16,7 @@ from sqlalchemy import update
 
 from extensions import db
 from services import access_policy as ap
-from utils import json_dumps, json_loads
+from utils import json_dumps, json_loads, local_today
 
 STATUS_LABELS = {None: 'ยังไม่เข้าวงจรส่งงาน', 'draft': 'ฉบับร่าง', 'submitted': 'ส่งครั้งแรกแล้ว', 'assigned': 'มอบหมายกรรมการแล้ว',
                  'in_review': 'อยู่ระหว่างทบทวน', 'changes_requested': 'ขอหลักฐานเพิ่ม', 'resubmitted': 'ส่งฉบับแก้ไขแล้ว',
@@ -439,7 +439,7 @@ def close_round(rnd, complete, reason=''):
 
 
 def is_overdue(due_on, status):
-    return bool(due_on and due_on < date.today() and status not in ('confirmed',))
+    return bool(due_on and due_on < local_today() and status not in ('confirmed',))
 
 
 def content_digest(payload):

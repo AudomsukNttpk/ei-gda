@@ -9,7 +9,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -106,6 +106,53 @@ class PilotBase(unittest.TestCase):
     def start_b(self, committee='committee1'):
         a = self.assessment(self.case_b)
         self.assertEqual(self.post(self.client(committee), f'/assessments/{a.id}/workflow/start-review', version=a.workflow_version).status_code, 302)
+
+
+class TimeZoneDisplay(PilotBase):
+    """Times are stored as naive UTC; every page must show them in the pilot's time zone (Asia/Bangkok, UTC+7)."""
+
+    def test_workflow_and_notification_pages_show_thai_time(self):
+        from models import Notification, WorkflowEvent
+        self.app.config['APP_TIMEZONE'] = 'Asia/Bangkok'  # not the machine's .env value
+        self.submit_b()
+        a = self.assessment(self.case_b)
+        event = WorkflowEvent.query.filter_by(assessment_id=a.id).order_by(WorkflowEvent.id.desc()).first()
+        event.created_at = datetime(2026, 12, 4, 6, 20)
+        a.submitted_at = datetime(2026, 12, 4, 6, 20)
+        note = Notification.query.order_by(Notification.id.desc()).first()
+        note.created_at = datetime(2026, 12, 4, 6, 20)
+        recipient = self.db.session.get(__import__('models').User, note.user_id).email.split('@')[0]
+        self.db.session.commit()
+        for key, path in (('buu.staff', f'/assessments/{a.id}/workflow'), (recipient, '/notifications')):
+            html = self.client(key).get(path).get_data(as_text=True)
+            self.assertIn('2026-12-04 13:20', html, path)
+            self.assertNotIn('2026-12-04 06:20', html, path)
+
+    def test_today_is_the_thai_date_not_the_server_date(self):
+        from datetime import timezone
+        from utils import local_today
+        # 19:00 UTC on the 16th is already 02:00 on the 17th in Thailand: a due date of the 16th is overdue.
+        late_evening_utc = datetime(2026, 12, 16, 19, 0, tzinfo=timezone.utc)
+        self.assertEqual(local_today(late_evening_utc), date(2026, 12, 17))
+        self.assertEqual(local_today(datetime(2026, 12, 16, 16, 59, tzinfo=timezone.utc)), date(2026, 12, 16))
+        from services import workflow as wf
+        with patch('services.workflow.local_today', return_value=date(2026, 12, 17)):
+            self.assertTrue(wf.is_overdue(date(2026, 12, 16), 'in_review'))
+            self.assertFalse(wf.is_overdue(date(2026, 12, 17), 'in_review'))
+
+    def test_admin_audit_log_shows_thai_time(self):
+        from models import AuditLog
+        self.app.config['APP_TIMEZONE'] = 'Asia/Bangkok'
+        row = AuditLog(user_id=self.user('admin').id, actor_email='admin@demo.invalid', action='tz_probe', created_at=datetime(2026, 12, 4, 6, 20, 5))
+        self.db.session.add(row)
+        self.db.session.commit()
+        html = self.client('admin').get('/admin/logs').get_data(as_text=True)
+        self.assertIn('2026-12-04 13:20:05', html)
+        self.assertNotIn('2026-12-04 06:20:05', html)
+
+    def test_no_template_prints_a_stored_time_without_converting_it(self):
+        offenders = [f'{p}:{n}' for p in Path('templates').rglob('*.html') for n, line in enumerate(p.read_text(encoding='utf-8').splitlines(), 1) if '.strftime(' in line]
+        self.assertEqual(offenders, [], 'use |localtime instead of strftime so the page shows Thai time')
 
 
 class CrossOrganizationIsolation(PilotBase):

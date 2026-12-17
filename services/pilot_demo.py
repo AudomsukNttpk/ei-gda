@@ -18,7 +18,7 @@ from werkzeug.datastructures import FileStorage
 from werkzeug.security import generate_password_hash
 
 from extensions import db
-from utils import json_dumps
+from utils import json_dumps, local_today
 
 DEMO_DOMAIN = 'demo.invalid'
 THAI_FONTS = [os.getenv('DEMO_THAI_FONT', ''), '/System/Library/Fonts/Supplemental/Ayuthaya.ttf', '/System/Library/Fonts/Supplemental/Sathu.ttf',
@@ -159,7 +159,7 @@ def seed(app, password, upload_folder=None):
                                          published_by=users['criteria.approver'].id, note='[approve] อนุมัติในสภาพแวดล้อมสาธิต ไม่ใช่การรับรองจาก อว. หรือ สป.อว.')
             db.session.add(criteria[slug])
         db.session.flush()
-        today = date.today()
+        today = local_today()
         hed_round = AssessmentRound(code='DEMO-HED-2569-R1', title='รอบนำร่องธรรมาภิบาล AI สถาบันอุดมศึกษา 2569 (สาธิต)', owner_org_id=orgs['DEMO-OPS'].id,
                                     scope_th='นโยบาย AI และ Data Governance ระดับสถาบัน และกรณี AI ช่วยคัดกรองผู้สมัคร', opens_on=today - timedelta(days=7),
                                     closes_on=today + timedelta(days=45), criteria_set_id=criteria['higher_education'].id, status='open', is_demo=True,

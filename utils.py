@@ -1,6 +1,14 @@
 import json, os, re, uuid
+from datetime import datetime, timezone
 from functools import wraps
-from flask import session, redirect, url_for, flash
+from zoneinfo import ZoneInfo
+from flask import session, redirect, url_for, flash, current_app, has_app_context
+
+def local_today(now=None):
+    """Today's date in the pilot's time zone. date.today() is the server clock, which is UTC in Docker and a day behind Thai midnight until 07:00."""
+    from config import Config
+    zone = current_app.config['APP_TIMEZONE'] if has_app_context() else Config.APP_TIMEZONE
+    return (now or datetime.now(timezone.utc)).astimezone(ZoneInfo(zone)).date()
 
 def json_dumps(obj):
     return json.dumps(obj, ensure_ascii=False)

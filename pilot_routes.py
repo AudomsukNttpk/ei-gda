@@ -16,7 +16,7 @@ from services import workflow as wf
 from services.committee_feedback import committee_feedback
 from services.domain_catalog import content_hash, get_pack
 from services.domain_orchestrator import current_config
-from utils import json_dumps, json_loads, login_required
+from utils import json_dumps, json_loads, local_today, login_required
 
 bp = Blueprint('pilot', __name__)
 ROLE_LABELS = {'org_coordinator': 'ผู้ประสานงานสถาบัน', 'org_staff': 'เจ้าหน้าที่ที่ได้รับสิทธิ์', 'round_coordinator': 'ผู้ประสานรอบ',
@@ -54,7 +54,7 @@ def fromjson(value):
 def pilot_labels():
     return {'pilot_role_labels': ROLE_LABELS, 'wf_status_labels': wf.STATUS_LABELS, 'issue_labels': wf.ISSUE_LABELS,
             'severity_labels': wf.SEVERITY_LABELS, 'criteria_labels': CRITERIA_LABELS, 'round_labels': ROUND_LABELS, 'part_labels': PART_LABELS,
-            'judgement_labels': wf.JUDGEMENTS, 'event_labels': wf.EVENT_LABELS, 'today': date.today()}
+            'judgement_labels': wf.JUDGEMENTS, 'event_labels': wf.EVENT_LABELS, 'today': local_today()}
 
 
 def _is_criteria_manager():
@@ -265,7 +265,7 @@ def _dashboard_rows(rnd, detail):
                      'submitted': sum(1 for s in status if s not in (None, 'draft')), 'confirmed': sum(1 for s in status if s == 'confirmed'),
                      'in_review': sum(1 for s in status if s in ('assigned', 'in_review', 're_review', 'resubmitted')),
                      'changes_requested': sum(1 for s in status if s == 'changes_requested'),
-                     'overdue': bool(part.due_on and part.due_on < date.today() and (not status or any(s != 'confirmed' for s in status)) and part.status == 'accepted'),
+                     'overdue': bool(part.due_on and part.due_on < local_today() and (not status or any(s != 'confirmed' for s in status)) and part.status == 'accepted'),
                      'open_critical': sum(1 for i in issues if i.status != 'closed' and i.severity == 'critical'),
                      'open_issues': sum(1 for i in issues if i.status != 'closed'),
                      'open_controls': sorted({i.control_id for i in issues if i.status != 'closed'}) if detail else [],

@@ -22,7 +22,7 @@
 
    <section class="dc-panel ov-recent" aria-labelledby="ovRecent">
     <div class="dc-bh ov-bh"><span class="dc-mark" aria-hidden="true"></span><h2 class="ov-h" id="ovRecent">งานประเมินล่าสุด</h2><a class="dc-bn" href="{{ url_for('gov.assessments') }}">ดูทั้งหมด</a></div>
-    {% if recent %}<div class="table-scroll ov-table"><table class="table-clean"><thead><tr><th>งานประเมิน</th><th>องค์กร</th><th>สถานะ</th><th>อัปเดต</th></tr></thead><tbody>{% for a in recent %}<tr><td><a href="{{ url_for('gov.assessment_resume', assessment_id=a.id) }}">{{ a.name }}</a></td><td>{{ a.organization_name }}</td><td>{{ ui.assess_status(a.status) }}</td><td class="muted">{{ a.updated_at.strftime('%Y-%m-%d %H:%M') if a.updated_at }}</td></tr>{% endfor %}</tbody></table></div>
+    {% if recent %}<div class="table-scroll ov-table"><table class="table-clean"><thead><tr><th>งานประเมิน</th><th>องค์กร</th><th>สถานะ</th><th>อัปเดต</th></tr></thead><tbody>{% for a in recent %}<tr><td><a href="{{ url_for('gov.assessment_resume', assessment_id=a.id) }}">{{ a.name }}</a></td><td>{{ a.organization_name }}</td><td>{{ ui.assess_status(a.status) }}</td><td class="muted">{{ a.updated_at|localtime('%Y-%m-%d %H:%M') if a.updated_at }}</td></tr>{% endfor %}</tbody></table></div>
     {% else %}<p class="small-note ov-empty">ยังไม่มีงานประเมิน{% if is_user %} เริ่มจากปุ่ม "เริ่มประเมินใหม่" ด้านบน{% endif %}</p>{% endif %}
    </section>
   </div>
