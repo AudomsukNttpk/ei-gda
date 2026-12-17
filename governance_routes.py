@@ -961,13 +961,15 @@ def _committee_box(assessment):
         return {'waiting': True, 'check_id': check.id}
     if not reviews:
         return None
-    items = []
+    items, hidden_comments = [], 0
     for code, entries in by_item.items():
         avg = round(sum(e['score'] for e in entries) / len(entries), 2)
         if avg <= LOW_COMMITTEE_SCORE:
             items.append({'code': code, 'title': entries[0]['title'], 'avg': avg, 'comments': [e for e in entries if e['comment']]})
+        else:
+            hidden_comments += sum(1 for e in entries if e['comment'])  # said so in the box, so the owner knows to open the full comparison
     items.sort(key=lambda x: (x['avg'], x['code']))
-    return {'waiting': False, 'check_id': check.id, 'items': items, 'overall': [(r.committee.full_name if r.committee else 'Committee', r.comments) for r in reviews if r.comments]}
+    return {'waiting': False, 'check_id': check.id, 'items': items, 'threshold': LOW_COMMITTEE_SCORE, 'hidden_comments': hidden_comments, 'overall': [(r.committee.full_name if r.committee else 'Committee', r.comments) for r in reviews if r.comments]}
 
 
 def _result_context(assessment):

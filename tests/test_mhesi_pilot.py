@@ -151,9 +151,25 @@ class TimeZoneDisplay(PilotBase):
         self.assertIn('2026-12-04 13:20:05', html)
         self.assertNotIn('2026-12-04 06:20:05', html)
 
+    def test_submit_forms_tell_the_user_the_wait_is_minutes(self):
+        html = self.client('buu.staff').get(f'/assessments/{self.assessment(self.case_b).id}/workflow').get_data(as_text=True)
+        form = html[html.index("workflow/submit"):][:600]
+        self.assertIn('data-loading-message', form)
+        self.assertIn('1-2 นาที', form)
+
     def test_no_template_prints_a_stored_time_without_converting_it(self):
         offenders = [f'{p}:{n}' for p in Path('templates').rglob('*.html') for n, line in enumerate(p.read_text(encoding='utf-8').splitlines(), 1) if '.strftime(' in line]
         self.assertEqual(offenders, [], 'use |localtime instead of strftime so the page shows Thai time')
+
+
+class UsabilityPolish(PilotBase):
+    """Buttons a user needs next must be visible without hunting for a folded section."""
+
+    def test_start_assessment_form_is_open_even_when_the_round_already_has_work(self):
+        self.assertTrue(self.assessment(self.case_b))  # the round already has an assessment for this organization
+        html = self.client('buu.coordinator').get('/rounds').get_data(as_text=True)
+        head = html[:html.index('เริ่มงานประเมินในรอบนี้')]
+        self.assertTrue(head[head.rindex('<details'):].startswith('<details class="acc mt-2" open>'))
 
 
 class WorkflowGuidance(PilotBase):
@@ -465,6 +481,22 @@ class OversightScope(PilotBase):
         a.workflow_status = 'in_review'
         self.db.session.commit()
         return a
+
+    def test_results_box_says_it_only_lists_low_scores_and_counts_the_comments_it_hides(self):
+        a = self._committee_review({'X-1': (1, 'LOW-COMMENT', True), 'X-2': (5, 'HIGH-COMMENT', True), 'X-3': (4, 'HIGH-TWO', True)})
+        a.workflow_status = 'confirmed'
+        self.db.session.commit()
+        page = self.client('buu.staff').get(f'/assessments/{a.id}/results').get_data(as_text=True)
+        self.assertIn('LOW-COMMENT', page)
+        self.assertNotIn('HIGH-COMMENT', page)
+        self.assertIn('ให้คะแนน 2 หรือต่ำกว่า', page)  # the box names its own filter
+        self.assertIn('อีก 2 รายการ', page)  # and says two comments on higher-scored items are elsewhere
+
+    def test_committee_review_page_does_not_show_zero_percent_when_the_system_scored_nothing(self):
+        a = self._committee_review({'X-1': (1, 'c', True)})
+        page = self.client('committee1').get(f'/committee/check/{a.check_id}/review').get_data(as_text=True)
+        self.assertIn('ไม่มีผลจากระบบ', page)
+        self.assertNotIn('0.0%', page)
 
     def test_results_page_shows_committee_review_to_owner_only_after_confirm(self):
         a = self._committee_review({'X-1': (1, 'LOW-COMMENT', True), 'X-2': (5, 'HIGH-COMMENT', True), 'X-3': (1, 'DRAFT-COMMENT', False)})

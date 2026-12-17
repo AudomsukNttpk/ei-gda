@@ -23,7 +23,7 @@
 </div>
 
 <div class="row g-3 mb-3">
-  <div class="col-md-3"><div class="card stat-card"><div class="card-body"><div class="stat-title">System Compliance</div><div class="stat-value">{{ check.compliance_score }}%</div></div></div></div>
+  <div class="col-md-3"><div class="card stat-card"><div class="card-body"><div class="stat-title">System Compliance</div><div class="stat-value">{% if check.compliance_results_json %}{{ check.compliance_score }}%{% else %}<span class="fs-6 text-secondary">ไม่มีผลจากระบบ</span>{% endif %}</div></div></div></div>
   <div class="col-md-3"><div class="card stat-card"><div class="card-body"><div class="stat-title">Maturity</div><div class="stat-value fs-5">{{ check.maturity_level or '-' }}</div></div></div></div>
   <div class="col-md-3"><div class="card stat-card"><div class="card-body"><div class="stat-title">Classification</div><div class="stat-value fs-5">{{ (check.data_classification or 'open')|capitalize }}</div></div></div></div>
   <div class="col-md-3"><div class="card stat-card"><div class="card-body"><div class="stat-title">Owner</div><div class="stat-value fs-5">{{ check.owner.full_name }}</div></div></div></div>

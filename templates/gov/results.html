@@ -8,7 +8,7 @@
 {% if summary.domain_suites %}{% set ds = summary %}{% include 'gov/_domain_suites.html' %}{% endif %}
 {% if committee_box %}<section class="section" aria-labelledby="cmHead"><h2 id="cmHead">ผลรีวิวกรรมการ</h2><div class="panel">
 {% if committee_box.waiting %}<p class="mb-0"><i class="bi bi-hourglass-split me-1"></i>รอกรรมการยืนยันผล</p>
-{% else %}<p class="small-note">กรรมการให้คะแนนตามข้อมาตรฐาน (0-5) ซึ่งเป็นคนละชุดกับตาราง Control ด้านล่าง แสดงเฉพาะข้อที่กรรมการส่งผลให้เห็น</p>
+{% else %}<p class="small-note">กรรมการให้คะแนนตามข้อมาตรฐาน (0-5) ซึ่งเป็นคนละชุดกับตาราง Control ด้านล่าง กล่องนี้แสดงเฉพาะข้อที่ต้องแก้ คือข้อที่กรรมการให้คะแนน {{ committee_box.threshold }} หรือต่ำกว่า{% if committee_box.hidden_comments %} (ยังมีคอมเมนต์ในข้อที่คะแนนสูงกว่านั้นอีก {{ committee_box.hidden_comments }} รายการ ดูได้ที่หน้าเทียบคะแนน){% endif %}</p>
 {% for who, text in committee_box.overall %}<p><strong>{{ who }}</strong> {{ text }}</p>{% endfor %}
 {% for it in committee_box['items'] %}<div class="mb-2"><code>{{ it.code }}</code> {{ it.title }} <span class="chip">{{ it.avg }}/5</span>{% for c in it.comments %}<div class="small">{{ c.name }}: {{ c.comment }}</div>{% endfor %}</div>
 {% else %}<p class="small-note mb-1">ไม่มีข้อที่กรรมการให้คะแนนต่ำ</p>{% endfor %}
