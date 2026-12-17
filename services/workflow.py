@@ -397,18 +397,24 @@ def judge_control(assessment, finding, judgement, reason, level=None):
     db.session.commit()
 
 
-def confirm(assessment, expected_version, note=''):
+def confirm_blockers(assessment):
+    """What still stops "confirm": (critical issues not closed, findings the committee must still judge). One place, so the page can list them before the reviewer clicks."""
     from models import DomainFinding, RevisionRequest
-    _need(assessment, ap.REVIEW)
     blocking = RevisionRequest.query.filter(RevisionRequest.assessment_id == assessment.id, RevisionRequest.status != 'closed',
-                                            RevisionRequest.severity.in_(BLOCKING_SEVERITIES)).all()
+                                            RevisionRequest.severity.in_(BLOCKING_SEVERITIES)).order_by(RevisionRequest.id).all()
+    findings = DomainFinding.query.filter_by(assessment_id=assessment.id).order_by(DomainFinding.control_id).all()
+    issue_controls = {r.control_id for r in RevisionRequest.query.filter_by(assessment_id=assessment.id).all()}
+    unjudged = [f for f in findings if f.state != 'not_applicable' and (f.critical or f.control_id in issue_controls) and not f.judgement]
+    return blocking, unjudged
+
+
+def confirm(assessment, expected_version, note=''):
+    _need(assessment, ap.REVIEW)
+    blocking, unjudged = confirm_blockers(assessment)
     if blocking:
         raise WorkflowError('ยังมีประเด็นสำคัญมากที่ยังไม่ปิด: ' + ', '.join(r.control_id for r in blocking))
-    findings = DomainFinding.query.filter_by(assessment_id=assessment.id).all()
-    issue_controls = {r.control_id for r in RevisionRequest.query.filter_by(assessment_id=assessment.id).all()}
-    unjudged = sorted(f.control_id for f in findings if f.state != 'not_applicable' and (f.critical or f.control_id in issue_controls) and not f.judgement)
     if unjudged:
-        raise WorkflowError('กรรมการต้องบันทึกผลรายข้อของ Control วิกฤตและ Control ที่มีประเด็นก่อนยืนยัน: ' + ', '.join(unjudged))
+        raise WorkflowError('กรรมการต้องบันทึกผลรายข้อของ Control วิกฤตและ Control ที่มีประเด็นก่อนยืนยัน: ' + ', '.join(f.control_id for f in unjudged))
     current = assessment.workflow_status
     _move(assessment, expected_version, REVIEWING_STATES, 'confirmed', {'confirmed_at': datetime.utcnow()})
     _event(assessment, 'confirm', current, 'confirmed', note)

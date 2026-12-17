@@ -3,6 +3,7 @@
 Each test class maps to one pass criterion in docs/PILOT_HANDOFF.md.
 """
 import io
+import re
 import os
 import shutil
 import sqlite3
@@ -153,6 +154,66 @@ class TimeZoneDisplay(PilotBase):
     def test_no_template_prints_a_stored_time_without_converting_it(self):
         offenders = [f'{p}:{n}' for p in Path('templates').rglob('*.html') for n, line in enumerate(p.read_text(encoding='utf-8').splitlines(), 1) if '.strftime(' in line]
         self.assertEqual(offenders, [], 'use |localtime instead of strftime so the page shows Thai time')
+
+
+class WorkflowGuidance(PilotBase):
+    """The workflow page tells the reviewer what blocks "confirm" and the coordinator when nobody is reviewing."""
+
+    def _open_critical_issue(self, a):
+        self.submit_b(); self.assign_b(); self.start_b()
+        staff_id = self.user('buu.staff').id
+        r = self.post(self.client('committee1'), f'/assessments/{a.id}/workflow/raise-issue', control_id='HED-03', severity='critical',
+                      reason='ยังไม่พบช่องทางขอทบทวนผล', evidence_required='ประกาศช่องทางขอทบทวน', responsible_user_id=staff_id,
+                      due_on=str(date.today() + timedelta(days=7)))
+        self.assertEqual(r.status_code, 302)
+
+    def test_confirm_form_lists_what_is_still_missing_and_matches_the_server_rule(self):
+        a = self.assessment(self.case_b)
+        self._open_critical_issue(a)
+        page = self.client('committee1').get(f'/assessments/{a.id}/workflow').get_data(as_text=True)
+        self.assertIn('ยังต้องทำก่อนยืนยัน', page)
+        self.assertIn('ปิดประเด็นสำคัญมากที่ยังเปิด', page)
+        self.assertIn('HED-03', page[page.index('confirmTodo'):][:900])
+        a = self.assessment(a.id)
+        refused = self.post(self.client('committee1'), f'/assessments/{a.id}/workflow/confirm', version=a.workflow_version)
+        self.assertEqual(refused.status_code, 400)  # the list is exactly what the server enforces
+        self.assertIn('HED-03', refused.get_data(as_text=True))
+
+    def test_rows_that_need_a_judgement_are_marked_and_come_first(self):
+        a = self.assessment(self.case_b)
+        self._open_critical_issue(a)
+        page = self.client('committee1').get(f'/assessments/{a.id}/workflow').get_data(as_text=True)
+        self.assertIn('ต้องบันทึกก่อนยืนยัน', page)
+        marked = page.index('ต้องบันทึกก่อนยืนยัน')
+        first_row = page.index('<tr id="f-', page.index('resHead'))
+        self.assertLess(first_row, marked)  # the marked row is the first one in the table
+        self.assertLess(marked - first_row, 900)
+
+    def test_owner_gets_a_link_from_an_issue_to_the_evidence_it_asks_for(self):
+        a = self.assessment(self.case_b)
+        self._open_critical_issue(a)
+        a = self.assessment(a.id)
+        self.assertEqual(self.post(self.client('committee1'), f'/assessments/{a.id}/workflow/request-changes', version=a.workflow_version).status_code, 302)
+        owner = self.client('buu.staff')
+        page = owner.get(f'/assessments/{a.id}/workflow').get_data(as_text=True)
+        self.assertIn('แนบหลักฐานของข้อนี้', page)
+        link = re.search(r'href="(/assessments/\d+/step/5#ev-[^"]+)"', page)
+        self.assertIsNotNone(link, 'each requirement of the issue\'s control should be linked')
+        target = link.group(1).split('#')[1]
+        step = owner.get(link.group(1).split('#')[0]).get_data(as_text=True)
+        self.assertIn(f'id="{target}"', step)  # the anchor the link points at exists on the evidence page
+
+    def test_coordinator_is_warned_when_every_reviewer_was_revoked(self):
+        a = self.assessment(self.case_b)
+        self.submit_b(); self.assign_b()
+        coord = self.client('ops.coordinator')
+        self.assertNotIn('noReviewer', coord.get(f'/assessments/{a.id}/workflow').get_data(as_text=True))
+        self.post(coord, f'/assessments/{a.id}/workflow/revoke', committee_user_id=self.user('committee1').id, note='กรรมการไม่ว่างรับงานนี้')
+        page = coord.get(f'/assessments/{a.id}/workflow').get_data(as_text=True)
+        self.assertIn('noReviewer', page)
+        self.assertIn('ต้องมอบหมายกรรมการใหม่', page)
+        self.assign_b()  # assigning again clears it
+        self.assertNotIn('noReviewer', coord.get(f'/assessments/{a.id}/workflow').get_data(as_text=True))
 
 
 class ModelCallHoldsNoWriteLock(PilotBase):

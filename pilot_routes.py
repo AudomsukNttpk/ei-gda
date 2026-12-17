@@ -353,7 +353,14 @@ def _workflow_context(a):
     if ap.REVIEW in perms and a.check is not None and a.workflow_status in wf.REVIEWING_STATES:
         reviews, by_item, _ = committee_feedback(a.check, perms)
         review_progress = {'reviews': len(reviews), 'sent': len(by_item), 'total': len(json_loads(a.check.compliance_results_json, default=[]))}
-    return {'a': a, 'perms': perms, 'review_progress': review_progress, 'issues': issues, 'revisions': [(r, json_loads(r.diff_json, default={}), json_loads(r.files_json, default=[])) for r in revisions],
+    todo_issues, todo_judge = [], []  # reviewers only: exactly what the server will refuse to confirm over, listed before the click
+    if ap.REVIEW in perms and a.workflow_status in wf.REVIEWING_STATES:
+        blocking, unjudged = wf.confirm_blockers(a)
+        todo_issues, todo_judge = [(i.id, i.control_id) for i in blocking], [(f.id, f.control_id) for f in unjudged]
+        todo_ids = {f.id for f in unjudged}
+        findings = sorted(findings, key=lambda f: (f.id not in todo_ids, f.control_id))  # rows that need a judgement come first
+    no_reviewer = a.workflow_status in ('assigned', 'in_review', 're_review', 'changes_requested', 'resubmitted') and not any(x.is_active for x in assignments)
+    return {'a': a, 'perms': perms, 'review_progress': review_progress, 'todo_issues': todo_issues, 'todo_judge': todo_judge, 'no_reviewer': no_reviewer, 'issues': issues, 'revisions': [(r, json_loads(r.diff_json, default={}), json_loads(r.files_json, default=[])) for r in revisions],
             'events': events, 'assignments': assignments, 'users': users, 'config': config, 'findings': findings, 'controls': controls, 'editors': editors,
             'files': files, 'committee': User.query.filter_by(role='committee', is_active=True).order_by(User.full_name).all() if ap.ASSIGN in perms else [],
             'summary': json_loads(a.summary_json, default={}) if ap.VIEW in perms else {}, 'uid': session.get('user_id'),
