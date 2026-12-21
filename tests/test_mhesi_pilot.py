@@ -219,6 +219,14 @@ class WorkflowGuidance(PilotBase):
         step = owner.get(link.group(1).split('#')[0]).get_data(as_text=True)
         self.assertIn(f'id="{target}"', step)  # the anchor the link points at exists on the evidence page
 
+    def test_owner_reads_an_issue_as_soon_as_it_is_raised_not_when_changes_are_requested(self):
+        # The "owner sees this immediately" label on the issues section depends on this.
+        a = self.assessment(self.case_b)
+        self._open_critical_issue(a)
+        page = self.client('buu.staff').get(f'/assessments/{a.id}/workflow').get_data(as_text=True)
+        self.assertEqual(self.assessment(a.id).workflow_status, 'in_review')
+        self.assertIn('ยังไม่พบช่องทางขอทบทวนผล', page)
+
     def test_coordinator_is_warned_when_every_reviewer_was_revoked(self):
         a = self.assessment(self.case_b)
         self.submit_b(); self.assign_b()
@@ -497,6 +505,33 @@ class OversightScope(PilotBase):
         page = self.client('committee1').get(f'/committee/check/{a.check_id}/review').get_data(as_text=True)
         self.assertIn('ไม่มีผลจากระบบ', page)
         self.assertNotIn('0.0%', page)
+
+    def test_review_page_tells_the_committee_when_the_owner_will_see_their_scores(self):
+        a = self._committee_review({'X-1': (3, 'c', True)})
+        url = f'/committee/check/{a.check_id}/review'
+        page = self.client('committee1').get(url).get_data(as_text=True)
+        self.assertIn('เจ้าของงานเห็นหลังยืนยันผล', page)
+        self.assertNotIn('เจ้าของงานเห็นทันที', page)
+        a.workflow_status = 'confirmed'
+        self.db.session.commit()
+        page = self.client('committee1').get(url).get_data(as_text=True)
+        self.assertIn('เจ้าของงานเห็นทันที', page)
+        self.assertNotIn('เจ้าของงานเห็นหลังยืนยันผล', page)
+
+    def test_owner_does_not_wait_for_a_check_outside_the_workflow(self):
+        from models import DocumentCheck, Template
+        from services.committee_feedback import owner_waits
+        check = DocumentCheck(user_id=self.user('buu.staff').id, template_id=Template.query.first().id, original_filename='old.pdf',
+                              stored_filename='old.pdf', selected_standard_ids_json='[]', compliance_results_json='[]')
+        self.db.session.add(check)
+        self.db.session.commit()
+        self.assertFalse(owner_waits(check))
+        self.assertTrue(owner_waits(self.assessment(self.case_b).check))
+
+    def test_workflow_page_labels_what_the_owner_sees_immediately_for_reviewers_only(self):
+        a = self._committee_review({'X-1': (3, 'c', True)})
+        self.assertIn('เจ้าของงานเห็นทันที', self.client('committee1').get(f'/assessments/{a.id}/workflow').get_data(as_text=True))
+        self.assertNotIn('เจ้าของงานเห็นทันที', self.client('buu.staff').get(f'/assessments/{a.id}/workflow').get_data(as_text=True))
 
     def test_results_page_shows_committee_review_to_owner_only_after_confirm(self):
         a = self._committee_review({'X-1': (1, 'LOW-COMMENT', True), 'X-2': (5, 'HIGH-COMMENT', True), 'X-3': (1, 'DRAFT-COMMENT', False)})

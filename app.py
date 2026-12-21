@@ -20,7 +20,7 @@ from services.domain_catalog import CORE_SUITES
 from services.scoring_service import run_hybrid_compliance, build_evidence_map
 from services.standards_catalog import load_catalog, standard_metadata, item_metadata
 from services.report_service import generate_system_report, generate_committee_report
-from services.committee_feedback import committee_feedback, review_changes
+from services.committee_feedback import committee_feedback, owner_waits, review_changes
 from governance_routes import bp as governance_bp
 from pilot_routes import bp as pilot_bp
 from services import access_policy as ap
@@ -921,7 +921,7 @@ def create_app():
             wf_assessment = None  # legacy check: no workflow page to send the committee to
         return render_template('committee/review.html', assignment=assignment, check=check, source_files=source_files, all_items=all_items,
                                existing_scores=existing_scores, review=review, system_by_code=system_by_code,
-                               graph_rows=graph_rows, wf_assessment=wf_assessment)
+                               graph_rows=graph_rows, wf_assessment=wf_assessment, owner_waits=owner_waits(check))
 
     @app.route('/committee/check/<int:check_id>/source-pdf')
     @login_required(role='committee')

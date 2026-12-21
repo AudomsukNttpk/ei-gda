@@ -22,14 +22,19 @@ def review_changes(old, new):
     return lines
 
 
+def owner_waits(check):
+    """True while a workflow assessment is unconfirmed: the owner cannot read committee scores yet. Old checks outside the workflow never wait."""
+    assessment = ap.assessment_for_check(check)
+    return assessment is not None and wf.in_workflow(assessment) and assessment.workflow_status != 'confirmed'
+
+
 def committee_feedback(check, perms):
     """Return (reviews oldest first, {item_code: [{name, score, comment, title, standard}]}, waiting) for one check.
 
     Reviewers see their own working copy. Everyone else sees nothing while a workflow assessment is
     still being reviewed (waiting=True), and only the items the committee confirmed.
     """
-    assessment = ap.assessment_for_check(check)
-    if ap.REVIEW not in perms and assessment is not None and wf.in_workflow(assessment) and assessment.workflow_status != 'confirmed':
+    if ap.REVIEW not in perms and owner_waits(check):
         return [], {}, True
     reviews = CommitteeReview.query.filter_by(check_id=check.id).order_by(CommitteeReview.updated_at.asc()).all()
     by_item = {}
