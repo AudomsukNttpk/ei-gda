@@ -150,7 +150,10 @@ def _new_revision(assessment, note, responses=None):
 def _refresh_system_result(assessment):
     """Re-score from the frozen configuration so the system result matches the evidence being submitted."""
     from services.domain_orchestrator import run_assessment
+    before = _file_snapshot(assessment)
     run_assessment(assessment)
+    if _file_snapshot(assessment) != before:  # the work is still a draft during the minutes-long run, so a colleague can add or delete files
+        raise WorkflowConflict('มีการเพิ่มหรือลบไฟล์หลักฐานระหว่างที่ระบบกำลังประเมิน ยังไม่ได้ส่งงาน กรุณาตรวจรายการไฟล์แล้วกดส่งอีกครั้ง')
 
 
 def _round_coordinators(assessment):

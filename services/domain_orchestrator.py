@@ -300,7 +300,7 @@ def _is_located(assessment, requirement_id):
     return EvidenceMapping.query.filter_by(assessment_id=assessment.id, requirement_id=requirement_id).first() is not None
 
 
-def run_assessment(assessment, include_core=False):
+def run_assessment(assessment):
     """Execute the frozen configuration against the attached evidence."""
     if not assessment.config_snapshot_json:
         raise ValueError('ต้องยืนยันขอบเขตการประเมินก่อน')
@@ -317,6 +317,10 @@ def run_assessment(assessment, include_core=False):
     # The model call takes a minute or more. Commit first so SQLite's single write lock is not held while waiting, which froze every other writer with a 500.
     db.session.commit()
     provider, model_result = _call_model(assessment, analysis_text, items, evidence_map, config)
+    core_note, core_scored = _run_core_hybrid(assessment, check, files, analysis_text)  # before the findings are written: it waits on the model too
+    if not core_scored:  # an earlier score came from earlier evidence. Cleared only after the model calls, so a refused submit rolls this back.
+        check.compliance_results_json = check.standard_summary_json = check.kg_summary_json = check.maturity_level = None
+        check.compliance_score = 0.0
     model_used = bool(model_result.get('used'))
     valid_ids = {i['item_code'] for i in items}
     model_items = {i.get('item_code'): i for i in model_result.get('items', []) if i.get('item_code') in valid_ids} if model_used else {}
@@ -339,8 +343,7 @@ def run_assessment(assessment, include_core=False):
         check.processing_provider = (provider + ('_blocked' if model_result.get('blocked') else '_error')) if items else 'pending'
         error = model_result.get('error') or 'โมเดลไม่ส่งผลลัพธ์'
         notes.append(f'ไม่ได้ใช้โมเดล ({str(error)[:200]}) ระบบให้ระดับเบื้องต้นจากหลักฐานและรอผู้ตรวจ')
-    if include_core:
-        notes.append(_run_core_hybrid(assessment, check, files, analysis_text))
+    notes.append(core_note)
     assessment.last_run_at = datetime.utcnow()
     assessment.run_note = ' · '.join(n for n in notes if n)
     assessment.current_step = 7
@@ -348,10 +351,13 @@ def run_assessment(assessment, include_core=False):
 
 
 def _run_core_hybrid(assessment, check, files, analysis_text):
-    """Run the unchanged V14 Hybrid KG on mapped standards. Its result stays separate from domain findings."""
+    """Run the unchanged V14 Hybrid KG on mapped standards. Its result stays separate from domain findings.
+
+    Returns (run note, whether a new score was written to the check).
+    """
     selected = json_loads(check.selected_standard_ids_json, default=[])
     if not selected:
-        return 'ไม่มีมาตรฐานใน catalog ที่เชื่อมกับ Assessment นี้ จึงไม่ได้รัน Hybrid KG'
+        return 'ไม่มีมาตรฐานใน catalog ที่เชื่อมกับ Assessment นี้ จึงไม่ได้รัน Hybrid KG', False
     graph = build_knowledge_graph(db.session, selected)
     retrieved = retrieve_relevant_items(graph, analysis_text, top_k=50)
     evidence_map = build_evidence_map(files, graph, json_loads)
@@ -359,19 +365,20 @@ def _run_core_hybrid(assessment, check, files, analysis_text):
     is_gemini = provider == 'gemini'
     enabled = gemini_enabled() if is_gemini else local_model_enabled()
     if not enabled:
-        return 'ไม่ได้รัน Hybrid KG เพราะยังไม่ตั้งค่าโมเดล'
+        return 'ไม่ได้รัน Hybrid KG เพราะยังไม่ตั้งค่าโมเดล', False
     allowed, reasons = model_gate.authorize(files, provider, check, assessment)
     if not allowed:
         model_gate.log_block('domain_assessment', assessment.id, provider, reasons)
-        return 'ไม่ได้รัน Hybrid KG: ' + ' · '.join(reasons)
+        return 'ไม่ได้รัน Hybrid KG: ' + ' · '.join(reasons), False
     scorer = score_with_gemini if is_gemini else score_with_local_model
+    db.session.commit()  # same reason as in run_assessment: hold no write lock while the model runs
     model_result = scorer(analysis_text, retrieved, evidence_map=evidence_map)
     if not model_result or model_result.get('used') is False:
-        return 'Hybrid KG ไม่สำเร็จ: ' + str((model_result or {}).get('error') or '')[:200]
+        return 'Hybrid KG ไม่สำเร็จ: ' + str((model_result or {}).get('error') or '')[:200], False
     result = run_hybrid_compliance(analysis_text, graph, model_result, provider='gemini+kg' if is_gemini else 'local+kg', evidence_map=evidence_map)
     check.compliance_results_json = json_dumps(result['all_items'])
     check.standard_summary_json = json_dumps(result['per_standard'])
     check.compliance_score = result['overall_percent']
     check.maturity_level = result['maturity_level']
     check.kg_summary_json = json_dumps(retrieved)
-    return f"Hybrid KG: {result['overall_percent']}% ({result['maturity_level']})"
+    return f"Hybrid KG: {result['overall_percent']}% ({result['maturity_level']})", True

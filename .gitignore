@@ -47,6 +47,7 @@ temp/
 .eigda*/
 backups/
 *.sql
+!tests/fixtures/*.sql
 *.sql.gz
 
 # MHESI pilot DEMO data

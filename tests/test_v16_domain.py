@@ -420,7 +420,7 @@ class EvidenceTests(Base):
                 patch('services.domain_orchestrator.score_with_local_model', return_value={'used': False, 'error': 'down', 'items': []}) as local, \
                 patch('services.domain_orchestrator.score_with_gemini') as gemini:
             client.post(f'/assessments/{assessment.id}/run')
-        local.assert_called_once()
+        self.assertEqual(local.call_count, 2)
         gemini.assert_not_called()  # personal data never reaches Gemini
 
     def test_run_page_shows_the_change_without_making_it(self):
@@ -446,7 +446,7 @@ class EvidenceTests(Base):
                     patch('services.domain_orchestrator.score_with_gemini', return_value={'used': False, 'error': 'stub', 'items': []}) as gemini, \
                     patch('services.domain_orchestrator.score_with_local_model', return_value={'used': False, 'error': 'stub', 'items': []}) as local:
                 client.post(f'/assessments/{assessment.id}/run')
-            (gemini if goes_to_gemini else local).assert_called_once()
+            self.assertEqual((gemini if goes_to_gemini else local).call_count, 2)
             (local if goes_to_gemini else gemini).assert_not_called()
 
     def test_evidence_library_page_lists_files_and_keeps_the_search(self):
@@ -655,11 +655,11 @@ class OrchestrationTests(Base):
         self.upload(client, assessment, self.TEXT)
         local, gemini = self.run_with_model(assessment, client)
         gemini.assert_not_called()
-        local.assert_called_once()
-        sent = {i['item_code'] for i in local.call_args.args[1]}
+        self.assertEqual(local.call_count, 2)  # two calls: the Controls, then the standards (Hybrid KG)
+        sent = {i['item_code'] for i in local.call_args_list[0].args[1]}
         self.assertIn('EMS-01', sent)
         self.assertNotIn('EMS-08', sent)
-        self.assertIn('rubric levels 0 to 3', local.call_args.kwargs['instruction'])
+        self.assertIn('rubric levels 0 to 3', local.call_args_list[0].kwargs['instruction'])
 
     def test_open_routes_to_gemini_and_never_falls_back(self):
         profile = {'org_type': 'GEN.ORG.PRIVATE', 'use_case': 'GEN.UC.ASSISTANT', 'data_categories': ['GEN.DATA.PUBLIC'], 'decision_impact': 'assistive', 'flags': {}}
@@ -671,7 +671,7 @@ class OrchestrationTests(Base):
         self.upload(client, assessment, 'AI policy governance and risk assessment')
         with patch('services.domain_orchestrator.gemini_enabled', return_value=True), patch('services.domain_orchestrator.score_with_gemini', return_value={'used': False, 'error': 'down', 'items': []}) as gemini, patch('services.domain_orchestrator.score_with_local_model') as local:
             client.post(f'/assessments/{assessment.id}/run')
-        gemini.assert_called_once()
+        self.assertEqual(gemini.call_count, 2)
         local.assert_not_called()
         db.session.refresh(assessment)
         self.assertIn('down', assessment.run_note)
@@ -698,7 +698,7 @@ class OrchestrationTests(Base):
             self.assertTrue(external_consent_recorded(assessment))
             self.assertNotIn('id="externalConsent"', client.get(f'/assessments/{assessment.id}/step/6').get_data(as_text=True))
             client.post(run)
-            gemini.assert_called_once()
+            self.assertEqual(gemini.call_count, 2)
         with patch.object(Config, 'OPEN_USES_LOCAL_MODEL', True):  # local-only: nobody is asked for anything
             self.assertNotIn('id="externalConsent"', client.get(f'/assessments/{assessment.id}/step/6').get_data(as_text=True))
             self.assertEqual(client.post(consent, data={'ack_external': '1'}).status_code, 400)

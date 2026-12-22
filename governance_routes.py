@@ -937,7 +937,7 @@ def run(assessment_id):
         flash('กรุณายืนยันขอบเขตก่อน', 'warning')
         return redirect(url_for('gov.step', assessment_id=assessment.id, number=5))
     try:
-        run_assessment(assessment, include_core=request.form.get('include_core') == '1')
+        run_assessment(assessment)
     except ValueError as exc:
         db.session.rollback()
         flash(str(exc), 'danger')

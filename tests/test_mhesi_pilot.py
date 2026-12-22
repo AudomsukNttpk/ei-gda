@@ -155,7 +155,7 @@ class TimeZoneDisplay(PilotBase):
         html = self.client('buu.staff').get(f'/assessments/{self.assessment(self.case_b).id}/workflow').get_data(as_text=True)
         form = html[html.index("workflow/submit"):][:600]
         self.assertIn('data-loading-message', form)
-        self.assertIn('1-2 นาที', form)
+        self.assertIn('หลายนาที', form)
 
     def test_no_template_prints_a_stored_time_without_converting_it(self):
         offenders = [f'{p}:{n}' for p in Path('templates').rglob('*.html') for n, line in enumerate(p.read_text(encoding='utf-8').splitlines(), 1) if '.strftime(' in line]
@@ -259,6 +259,95 @@ class ModelCallHoldsNoWriteLock(PilotBase):
         self.assertEqual(seen.get('in_transaction'), False, 'the write transaction must be committed before the model is called')
         self.assertEqual(seen.get('status'), 'draft')  # the status change had not happened yet, so it cannot be half-applied if the call fails
         self.assertEqual(self.assessment(a.id).workflow_status, 'submitted')
+
+    def test_every_run_scores_the_standards_with_hybrid_kg_and_holds_no_lock(self):
+        from services import domain_orchestrator as orch
+        calls = []
+
+        def fake(text, items, evidence_map=None, instruction=None):
+            calls.append(('controls' if instruction else 'standards', self.db.session().in_transaction()))
+            return {'used': True, 'items': []}
+
+        a = self.assessment(self.case_b)
+        with patch.object(orch, 'local_model_enabled', return_value=True), patch.object(orch, 'score_with_local_model', side_effect=fake):
+            self.assertEqual(self.client('buu.staff').post(f'/assessments/{a.id}/run').status_code, 302)  # no checkbox to tick
+        self.assertEqual([c[0] for c in calls], ['controls', 'standards'], self.assessment(a.id).run_note)
+        self.assertEqual(calls[1][1], False)
+        self.assertIn('Hybrid KG:', self.assessment(a.id).run_note)
+
+    def test_a_failed_standards_run_does_not_leave_the_earlier_score_on_screen(self):
+        from services import domain_orchestrator as orch
+        from models import DocumentCheck
+        down = []
+
+        def fake(text, items, evidence_map=None, instruction=None):
+            if down and not instruction:
+                return {'used': False, 'error': 'timed out', 'items': []}
+            return {'used': True, 'items': [{'item_code': i['item_code'], 'score': 5} for i in items]}
+
+        a = self.assessment(self.case_b)
+        owner = self.client('buu.staff')
+        with patch.object(orch, 'local_model_enabled', return_value=True), patch.object(orch, 'score_with_local_model', side_effect=fake):
+            owner.post(f'/assessments/{a.id}/run')
+            check = self.db.session.get(DocumentCheck, self.assessment(a.id).check_id)
+            old = f'{check.compliance_score}%'
+            self.assertTrue(check.compliance_results_json)
+            down.append(1)
+            owner.post(f'/assessments/{a.id}/run')
+        check = self.db.session.get(DocumentCheck, self.assessment(a.id).check_id)
+        self.assertEqual((check.compliance_results_json, check.standard_summary_json, check.compliance_score, check.maturity_level), (None, None, 0.0, None))
+        page = owner.get(f'/assessments/{a.id}/results').get_data(as_text=True)
+        self.assertIn('ไม่มีผลจากระบบ', page)
+        self.assertNotIn(old, page)
+        for url in (f'/check/{check.id}', f'/check/{check.id}/comparison'):
+            r = owner.get(url)
+            self.assertEqual(r.status_code, 200, url)
+            self.assertIn('ไม่มีผลจากระบบ', r.get_data(as_text=True), url)
+
+    def test_a_file_added_while_submitting_stops_the_submission(self):
+        from services import domain_orchestrator as orch
+        from models import DocumentFile, SubmissionRevision
+        check_id = self.assessment(self.case_b).check_id
+        added = []
+
+        def fake(text, items, evidence_map=None, instruction=None):
+            if not added:  # a colleague attaches a file while the first submit is being scored
+                added.append(1)
+                self.db.session.add(DocumentFile(check_id=check_id, original_filename='late.pdf', stored_filename='late.pdf', page_count=1,
+                                                 content_hash='late', disclosure_class='open'))
+                self.db.session.commit()
+            return {'used': True, 'items': []}
+
+        a = self.assessment(self.case_b)
+        with patch.object(orch, 'local_model_enabled', return_value=True), patch.object(orch, 'score_with_local_model', side_effect=fake):
+            r = self.post(self.client('buu.staff'), f'/assessments/{a.id}/workflow/submit', version=a.workflow_version)
+        self.assertEqual((len(added), r.status_code), (1, 409))
+        self.assertEqual(self.assessment(a.id).workflow_status, 'draft')
+        self.assertEqual(SubmissionRevision.query.filter_by(assessment_id=a.id).count(), 0)
+
+    def test_a_second_submit_that_loses_the_race_keeps_the_submitted_standards_score(self):
+        from services import domain_orchestrator as orch
+        from models import DocumentCheck
+        check_id = self.assessment(self.case_b).check_id
+        won = []
+
+        def fake(text, items, evidence_map=None, instruction=None):
+            if instruction and not won:  # while this submit scores the Controls, another one finishes first
+                won.append(1)
+                a = self.assessment(self.case_b)
+                a.workflow_status, a.workflow_version = 'submitted', a.workflow_version + 1
+                check = self.db.session.get(DocumentCheck, check_id)
+                check.compliance_results_json, check.compliance_score = '[{"item_code": "WINNER"}]', 77.0
+                self.db.session.commit()
+            return {'used': True, 'items': []} if instruction else {'used': False, 'error': 'timed out', 'items': []}
+
+        a = self.assessment(self.case_b)
+        with patch.object(orch, 'local_model_enabled', return_value=True), patch.object(orch, 'score_with_local_model', side_effect=fake):
+            r = self.post(self.client('buu.staff'), f'/assessments/{a.id}/workflow/submit', version=a.workflow_version)
+        self.assertEqual(r.status_code, 409)
+        self.db.session.expire_all()
+        check = self.db.session.get(DocumentCheck, check_id)
+        self.assertEqual((check.compliance_results_json, check.compliance_score), ('[{"item_code": "WINNER"}]', 77.0))
 
     def _model_calls_during(self, fn):
         from services import domain_orchestrator as orch
@@ -551,6 +640,20 @@ class OversightScope(PilotBase):
         self.assertNotIn('HIGH-COMMENT', text)      # score 5 is not a to-fix item
         self.assertNotIn('DRAFT-COMMENT', text)     # not ticked, so not sent to the owner
 
+    def test_results_page_groups_both_sets_in_one_section_without_changing_who_sees_what(self):
+        a = self._committee_review({'X-1': (1, 'LOW-COMMENT', True)})
+        for key in ('buu.staff', 'committee1'):
+            text = self.client(key).get(f'/assessments/{a.id}/results').get_data(as_text=True)
+            section = text[text.index('id="bothHead"'):]
+            section = section[:section.index('class="offcanvas')]
+            self.assertLess(section.index('หมวด A · ผล Control'), section.index('ผลราย Control'), key)
+            self.assertLess(section.index('ผลราย Control'), section.index('หมวด B · ข้อมาตรฐาน'), key)
+            self.assertIn('ผลรีวิวกรรมการ', section[section.index('id="catB"'):], key)
+            self.assertEqual('LOW-COMMENT' in section, key == 'committee1', key)  # grouping does not move the confirm gate
+        a.workflow_status = 'draft'  # nothing from the committee to show: category B still says so instead of vanishing
+        self.db.session.commit()
+        self.assertIn('ยังไม่มีคะแนนจากกรรมการ', self.client('buu.staff').get(f'/assessments/{a.id}/results').get_data(as_text=True))
+
     def test_workflow_page_never_shows_committee_comments_to_status_only_roles(self):
         a = self._committee_review({'X-1': (1, 'LOW-COMMENT', True)})
         for status in ('in_review', 'confirmed'):
@@ -785,7 +888,7 @@ class ModelGate(PilotBase):
                 patch('app.gemini_enabled', return_value=True), patch('app.local_model_enabled', return_value=True), \
                 patch('app.score_with_gemini') as legacy_gemini, patch('app.score_with_local_model') as legacy_local:
             for _ in range(2):  # first run and retry
-                self.assertEqual(staff.post(f'/assessments/{a.id}/run', data={'include_core': '1'}).status_code, 302)
+                self.assertEqual(staff.post(f'/assessments/{a.id}/run').status_code, 302)
                 self.assertEqual(staff.post(f'/check/{a.check_id}/run-compliance').status_code, 302)
             gemini.assert_not_called(); local.assert_not_called(); legacy_gemini.assert_not_called(); legacy_local.assert_not_called()
         from models import AuditLog, DocumentCheck
@@ -803,7 +906,7 @@ class ModelGate(PilotBase):
                 patch('services.domain_orchestrator.score_with_local_model', return_value={'used': True, 'items': []}) as local:
             staff.post(f'/assessments/{a.id}/run')
             gemini.assert_not_called()
-            local.assert_called_once()
+            self.assertEqual(local.call_count, 2)
 
     def test_submitting_an_older_open_assessment_with_applicant_data_never_reaches_gemini(self):
         a = self.assessment(self.case_b)
@@ -844,7 +947,7 @@ class ModelGate(PilotBase):
                 patch('services.domain_orchestrator.score_with_gemini', return_value={'used': True, 'items': []}) as gemini, \
                 patch('services.domain_orchestrator.score_with_local_model') as local:
             staff.post(f'/assessments/{a.id}/run')
-            gemini.assert_called_once()
+            self.assertEqual(gemini.call_count, 2)
             local.assert_not_called()
 
     def test_round_scope_blocks_unredacted_internal_files_even_for_local_model(self):
