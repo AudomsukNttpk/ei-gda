@@ -938,6 +938,10 @@ def run(assessment_id):
         return redirect(url_for('gov.step', assessment_id=assessment.id, number=5))
     try:
         run_assessment(assessment)
+    except wf.WorkflowError as exc:  # submitted by a colleague while this run was waiting on the model
+        db.session.rollback()
+        flash(str(exc), 'warning')
+        return redirect(url_for('pilot.workflow', assessment_id=assessment_id))
     except ValueError as exc:
         db.session.rollback()
         flash(str(exc), 'danger')
@@ -954,11 +958,12 @@ LOW_COMMITTEE_SCORE = 2  # items the committee scored at or below this (0-5) go 
 def _committee_box(assessment):
     """What the owner may read from the committee. Goes through committee_feedback so nothing leaks before confirm."""
     check = assessment.check
-    if check is None or assessment.workflow_status in wf.EDITABLE_STATES:  # still with the owner: no committee to wait for
+    status = assessment.workflow_status
+    if check is None or status == 'draft':  # never submitted: no committee to wait for
         return None
     reviews, by_item, waiting = committee_feedback(check, ap.check_permissions(check))
     if waiting:
-        return {'waiting': True, 'check_id': check.id}
+        return {'waiting': True, 'returned': status == 'changes_requested', 'check_id': check.id}
     if not reviews:
         return None
     items, hidden_comments = [], 0

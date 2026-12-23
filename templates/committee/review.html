@@ -20,7 +20,8 @@
 <div class="page-hero">
   <h1>Committee Review Workspace</h1>
   <p>Review the original evidence, compare system maturity scores, adjust each item on the 0–5 scale, and record item-level comments.</p>
-  {% if wf_assessment %}<p class="small-note">การบันทึกหน้านี้ไม่เปลี่ยนสถานะงาน ต้องไปกด "เริ่มทบทวน" และ "ยืนยันผล" ที่ <a href="{{ url_for('pilot.workflow', assessment_id=wf_assessment.id) }}">หน้าส่งงานและติดตาม</a></p>{% endif %}
+  {% if locked %}<p class="small-note"><i class="bi bi-lock me-1"></i>ยืนยันผลแล้ว จึงแก้คะแนนและความเห็นไม่ได้ ดูสถานะได้ที่ <a href="{{ url_for('pilot.workflow', assessment_id=wf_assessment.id) }}">หน้าส่งงานและติดตาม</a></p>
+  {% elif wf_assessment %}<p class="small-note">การบันทึกหน้านี้ไม่เปลี่ยนสถานะงาน ต้องไปกด "เริ่มทบทวน" และ "ยืนยันผล" ที่ <a href="{{ url_for('pilot.workflow', assessment_id=wf_assessment.id) }}">หน้าส่งงานและติดตาม</a></p>{% endif %}
   <p class="small-note">ข้อที่ยืนยันแล้ว {{ pui.owner_badge('after' if owner_waits else 'now') }} ข้อที่ยังไม่ยืนยัน {{ pui.owner_badge('never') }}</p>
 </div>
 
@@ -122,8 +123,9 @@
   <div class="card-body">
     <textarea name="comments" rows="5" class="form-control mb-3" placeholder="Overall findings, decision rationale, or recommendations...">{{ review.comments if review else '' }}</textarea>
     <div class="d-flex gap-2 flex-wrap">
-      <button class="btn btn-primary"><i class="bi bi-save me-1"></i>Save Committee Review</button>
-      <span class="small-note align-self-center">ข้อที่ยืนยันถึงเจ้าของงานหลังกดบันทึก{% if owner_waits %}และงานถูกยืนยันผล{% endif %}</span>
+      {% if locked %}<span class="small-note align-self-center"><i class="bi bi-lock me-1"></i>ยืนยันผลแล้ว จึงแก้คะแนนและความเห็นไม่ได้</span>
+      {% else %}<button class="btn btn-primary"><i class="bi bi-save me-1"></i>Save Committee Review</button>
+      <span class="small-note align-self-center">ข้อที่ยืนยันถึงเจ้าของงานหลังกดบันทึก{% if owner_waits %}และงานถูกยืนยันผล{% endif %}</span>{% endif %}
       <a class="btn btn-outline-primary" href="{{ url_for('view_check', check_id=check.id) }}">View System Detail & Graphs</a>
       {% if review and review.report_pdf_path %}<a class="btn btn-outline-primary" href="{{ url_for('download_committee_report', check_id=check.id) }}">Export Committee PDF</a>{% endif %}
     </div>

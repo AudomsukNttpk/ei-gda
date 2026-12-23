@@ -731,6 +731,141 @@ class OversightScope(PilotBase):
         self.assertEqual(self.client('admin').get('/assessments/999999').status_code, 404)
 
 
+class SubmittedWorkStaysAsItWas(PilotBase):
+    """Once work is submitted or confirmed, no older page or slow request may change what was reviewed."""
+
+    def _score(self):
+        from models import DocumentCheck
+        a = self.assessment(self.case_b)
+        check = self.db.session.get(DocumentCheck, a.check_id)
+        return check.compliance_score, check.compliance_results_json, check.domain_review_json
+
+    def test_old_check_page_cannot_rescore_linked_work(self):
+        self.submit_b()
+        a, before = self.assessment(self.case_b), self._score()
+        staff = self.client('buu.staff')
+        with patch('app.local_model_enabled', return_value=True), patch('app.score_with_local_model') as local:
+            for call in (staff.post, staff.get):
+                self.assertIn(f'/assessments/{a.id}/results', call(f'/check/{a.check_id}/run-compliance').headers['Location'])
+            local.assert_not_called()
+        self.assertEqual(self._score(), before)
+        page = staff.get(f'/check/{a.check_id}').get_data(as_text=True)
+        self.assertNotIn('run-compliance', page)
+        self.assertIn(f'/assessments/{a.id}/results', page)
+
+    def test_manual_evidence_review_is_read_only_after_submit(self):
+        a = self.assessment(self.case_b)
+        staff, url = self.client('buu.staff'), f'/check/{a.check_id}/domain-review'
+        self.assertIn('type="submit">Save', staff.get(url).get_data(as_text=True))  # still a draft: editable
+        with staff.session_transaction() as s:
+            token = s['domain_review_csrf']
+        self.submit_b()
+        before = self._score()
+        self.assertEqual(staff.post(url, data={'csrf_token': token}).status_code, 403)
+        self.assertEqual(self._score(), before)
+        self.assertNotIn('type="submit">Save', staff.get(url).get_data(as_text=True))
+
+    def test_committee_cannot_change_a_confirmed_review(self):
+        from models import CommitteeReview
+        a = self._committee_review({'X-1': (1, 'LOW-COMMENT', True)})
+        committee, url = self.client('committee1'), f'/committee/check/{a.check_id}/review'
+
+        def save(text):
+            self.assertEqual(committee.post(url, data={'comments': text}).status_code, 302)
+            self.db.session.expire_all()
+            return CommitteeReview.query.filter_by(check_id=a.check_id).one().comments
+
+        self.assertEqual(save('BEFORE-CONFIRM'), 'BEFORE-CONFIRM')
+        a = self.assessment(a.id)
+        a.workflow_status = 'confirmed'
+        self.db.session.commit()
+        self.assertEqual(save('CHANGED-AFTER-CONFIRM'), 'BEFORE-CONFIRM')
+        page = committee.get(url).get_data(as_text=True)
+        self.assertNotIn('Save Committee Review', page)
+        self.assertNotIn('ต้องไปกด', page)
+        self.assertIn('ดูสถานะได้ที่', page)  # the lock note is at the top, before anyone fills in scores
+
+    def test_committee_save_is_dropped_when_confirm_lands_first(self):
+        from sqlalchemy import update
+        from models import CommitteeReview, DomainAssessment
+        from services import workflow as wf
+        a = self._committee_review({'X-1': (1, 'c', True)})
+        real = wf.hold_if_unchanged
+
+        def confirmed_meanwhile(assessment, status, version):  # someone confirms after the page checked the status
+            self.db.session.execute(update(DomainAssessment).where(DomainAssessment.id == assessment.id)
+                                    .values(workflow_status='confirmed').execution_options(synchronize_session=False))
+            return real(assessment, status, version)
+
+        with patch.object(wf, 'hold_if_unchanged', confirmed_meanwhile):
+            self.client('committee1').post(f'/committee/check/{a.check_id}/review', data={'comments': 'LATE'})
+        self.db.session.expire_all()
+        self.assertEqual(CommitteeReview.query.filter_by(check_id=a.check_id).one().comments, 'OVERALL-NOTE')
+
+    def test_a_new_run_drops_the_old_system_pdf(self):
+        from models import DocumentCheck
+        check_id = self.assessment(self.case_b).check_id
+        self.db.session.get(DocumentCheck, check_id).report_pdf_path = 'old.pdf'
+        self.db.session.commit()
+        self.client('buu.staff').post(f'/assessments/{self.case_b}/run')
+        self.db.session.expire_all()
+        self.assertIsNone(self.db.session.get(DocumentCheck, check_id).report_pdf_path)
+
+    def test_issue_cannot_be_reopened_after_confirm(self):
+        from models import RevisionRequest
+        a = self.assessment(self.case_b)
+        self.submit_b(); self.assign_b(); self.start_b()
+        committee = self.client('committee1')
+        self.post(committee, f'/assessments/{a.id}/workflow/raise-issue', control_id='HED-03', severity='critical', reason='ยังไม่พบช่องทางขอทบทวนผล',
+                  evidence_required='ประกาศช่องทางขอทบทวน', responsible_user_id=self.user('buu.staff').id, due_on=str(date.today() + timedelta(days=7)))
+        a = self.assessment(a.id)
+        issue = RevisionRequest.query.filter_by(assessment_id=a.id).one()
+        issue.status, a.workflow_status = 'responded', 'confirmed'
+        self.db.session.commit()
+        r = self.post(committee, f'/assessments/{a.id}/issues/{issue.id}/reopen', version=issue.version, note='เปิดอีกครั้งหลังยืนยัน')
+        self.assertEqual(r.status_code, 400)
+        self.db.session.expire_all()
+        self.assertEqual(self.db.session.get(RevisionRequest, issue.id).status, 'responded')
+
+    def test_a_slow_run_does_not_overwrite_work_submitted_while_it_waited(self):
+        from services import domain_orchestrator as orch
+        level, submitted = [1], []
+
+        def fake(text, items, evidence_map=None, instruction=None):
+            if not submitted:  # a colleague submits while the first run is still waiting for the model
+                submitted.append(1)
+                level[0] = 5
+                with self.app.app_context():
+                    self.submit_b()
+                    submitted.append(self._score())
+                level[0] = 1
+            return {'used': True, 'items': [{'item_code': i['item_code'], 'score': level[0]} for i in items]}
+
+        a = self.assessment(self.case_b)
+        with patch.object(orch, 'local_model_enabled', return_value=True), patch.object(orch, 'score_with_local_model', side_effect=fake):
+            r = self.client('buu.staff').post(f'/assessments/{a.id}/run')
+        self.assertEqual(r.status_code, 302)
+        self.assertIn(f'/assessments/{a.id}/workflow', r.headers['Location'])
+        self.assertEqual(self._score(), submitted[1])
+        self.assertEqual(self.assessment(a.id).workflow_status, 'submitted')
+
+    def test_results_page_does_not_claim_there_is_no_committee_score(self):
+        from models import User
+        a = self._committee_review({'X-1': (1, 'LOW-COMMENT', True)})
+        a.workflow_status = 'changes_requested'
+        self.db.session.commit()
+        page = self.client('buu.staff').get(f'/assessments/{a.id}/results').get_data(as_text=True)
+        self.assertIn('คะแนนกรรมการจะแสดงหลังยืนยันผล', page)
+        self.assertNotIn('ยังไม่มีคะแนนจากกรรมการ', page)
+        self.assertNotIn('LOW-COMMENT', page)
+        owner = self.db.session.get(User, a.user_id).email.split('@')[0]
+        a.organization_id, a.workflow_status = None, None  # legacy work: no confirm step, so its owner reads the scores now
+        self.db.session.commit()
+        self.assertIn('LOW-COMMENT', self.client(owner).get(f'/assessments/{a.id}/results').get_data(as_text=True))
+
+    _committee_review = OversightScope._committee_review
+
+
 class FullLoopAndRevisions(PilotBase):
     """Case B end to end through the routes, keeping every revision and the evidence that closed the issue."""
 
@@ -881,6 +1016,7 @@ class ModelGate(PilotBase):
         return a
 
     def test_domain_legacy_and_retry_paths_do_not_call_any_model(self):
+        from models import DocumentFile
         a = self._restricted_assessment()
         staff = self.client('buu.staff')
         with patch('services.domain_orchestrator.gemini_enabled', return_value=True), patch('services.domain_orchestrator.local_model_enabled', return_value=True), \
@@ -889,13 +1025,22 @@ class ModelGate(PilotBase):
                 patch('app.score_with_gemini') as legacy_gemini, patch('app.score_with_local_model') as legacy_local:
             for _ in range(2):  # first run and retry
                 self.assertEqual(staff.post(f'/assessments/{a.id}/run').status_code, 302)
-                self.assertEqual(staff.post(f'/check/{a.check_id}/run-compliance').status_code, 302)
+            run_note, check_id = self.assessment(a.id).run_note, a.check_id
+            a.check_id = None  # the old route only scores a check that no assessment owns
+            DocumentFile.query.filter_by(check_id=check_id).first().disclosure_class = 'secret'  # no round rule applies there: use a class no model may read
+            self.db.session.commit()
+            from models import AuditLog
+            blocks = AuditLog.query.filter_by(action='model_gate_blocked', target_type='document_check', target_id=str(check_id))
+            before = blocks.count()
+            for _ in range(2):
+                self.assertEqual(staff.post(f'/check/{check_id}/run-compliance').status_code, 302)
+            self.assertEqual(blocks.count() - before, 2)  # the old route blocked both tries itself
             gemini.assert_not_called(); local.assert_not_called(); legacy_gemini.assert_not_called(); legacy_local.assert_not_called()
         from models import AuditLog, DocumentCheck
         self.assertGreaterEqual(AuditLog.query.filter_by(action='model_gate_blocked').count(), 4)
         blocked = AuditLog.query.filter_by(action='model_gate_blocked').first()
         self.assertNotIn('Draft AI', blocked.detail)
-        self.assertIn('ไม่ส่งเอกสารให้โมเดล', self.assessment(a.id).run_note)
+        self.assertIn('ไม่ส่งเอกสารให้โมเดล', run_note)
 
     def test_applicant_data_goes_to_the_internal_model_never_gemini(self):
         a = self.assessment(self.case_b)  # case B uses applicant data (personal), so the seeded classification is confidential
@@ -919,19 +1064,6 @@ class ModelGate(PilotBase):
             gemini.assert_not_called()
             local.assert_called()
         self.assertEqual(self.assessment(self.case_b).data_classification, 'confidential')
-
-    def test_older_open_assessment_on_the_v14_run_route_also_follows_the_rule(self):
-        from models import DocumentCheck
-        a = self.assessment(self.case_b)
-        a.data_classification = 'open'  # an older assessment: both the assessment and its check say open
-        DocumentCheck.query.get(a.check_id).data_classification = 'open'
-        self.db.session.commit()
-        with patch('app.gemini_enabled', return_value=True), patch('app.local_model_enabled', return_value=True), \
-                patch('app.score_with_gemini') as gemini, patch('app.score_with_local_model', return_value={'used': False, 'error': 'stub'}) as local, \
-                patch('app.run_hybrid_compliance'), patch('app.generate_system_report'):
-            self.client('buu.staff').post(f'/check/{a.check_id}/run-compliance')
-            gemini.assert_not_called()
-            local.assert_called_once()
 
     def test_allowed_public_document_still_reaches_the_configured_provider_only(self):
         from utils import json_dumps, json_loads

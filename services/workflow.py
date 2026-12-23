@@ -109,6 +109,20 @@ def _move(assessment, expected_version, allowed_from, to_status, extra=None):
     return current
 
 
+def hold_if_unchanged(assessment, status, version):
+    """After slow work: refuse to write if the work moved while we waited. The UPDATE also locks the row until commit.
+
+    An UPDATE, not a re-read: MySQL can answer a re-read from the snapshot taken before the wait.
+    """
+    from models import DomainAssessment
+    result = db.session.execute(update(DomainAssessment).where(DomainAssessment.id == assessment.id, DomainAssessment.workflow_status == status,
+                                                               DomainAssessment.workflow_version == version)
+                                .values(updated_at=datetime.utcnow()).execution_options(synchronize_session=False))
+    if result.rowcount != 1:
+        db.session.rollback()
+        raise WorkflowConflict('งานนี้ถูกส่งหรือเปลี่ยนสถานะระหว่างที่ระบบกำลังทำงาน จึงไม่ได้บันทึก')
+
+
 def _file_snapshot(assessment):
     from models import DocumentFile
     if not assessment.check_id:
@@ -360,6 +374,8 @@ def close_issue(assessment, issue, expected_issue_version, note, evidence_refs):
 def reopen_issue(assessment, issue, expected_issue_version, note):
     from models import RevisionRequest
     _need(assessment, ap.REVIEW)
+    if assessment.workflow_status not in REVIEWING_STATES:
+        raise WorkflowError('เปิดประเด็นอีกครั้งได้ระหว่างการทบทวนเท่านั้น')
     if issue.verifier_user_id != _uid() or issue.status != 'responded':
         raise WorkflowForbidden('เฉพาะผู้ตรวจที่ระบุไว้ และเฉพาะประเด็นที่ตอบกลับแล้ว')
     if len((note or '').strip()) < MIN_REASON:

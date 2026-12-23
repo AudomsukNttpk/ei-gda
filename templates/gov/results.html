@@ -21,7 +21,7 @@
 <h4 id="cmHead" class="h6">ผลรีวิวกรรมการ</h4><div class="panel">
 {% if not committee_box %}<p class="mb-0 small-note">ยังไม่มีคะแนนจากกรรมการ</p>
 {% else %}
-{% if committee_box.waiting %}<p class="mb-0"><i class="bi bi-hourglass-split me-1"></i>รอกรรมการยืนยันผล</p>
+{% if committee_box.waiting %}<p class="mb-0"><i class="bi bi-hourglass-split me-1"></i>{{ 'คะแนนกรรมการจะแสดงหลังยืนยันผล กรุณาแก้ไขตามประเด็นแล้วส่งฉบับใหม่' if committee_box.returned else 'รอกรรมการยืนยันผล' }}</p>
 {% else %}<p class="small-note">กรรมการให้คะแนนตามข้อมาตรฐาน (0-5) ซึ่งเป็นคนละชุดกับหมวด A กล่องนี้แสดงเฉพาะข้อที่ต้องแก้ คือข้อที่กรรมการให้คะแนน {{ committee_box.threshold }} หรือต่ำกว่า{% if committee_box.hidden_comments %} (ยังมีคอมเมนต์ในข้อที่คะแนนสูงกว่านั้นอีก {{ committee_box.hidden_comments }} รายการ ดูได้ที่หน้าเทียบคะแนน){% endif %}</p>
 {% for who, text in committee_box.overall %}<p><strong>{{ who }}</strong> {{ text }}</p>{% endfor %}
 {% for it in committee_box['items'] %}<div class="mb-2"><code>{{ it.code }}</code> {{ it.title }} <span class="chip">{{ it.avg }}/5</span>{% for c in it.comments %}<div class="small">{{ c.name }}: {{ c.comment }}</div>{% endfor %}</div>

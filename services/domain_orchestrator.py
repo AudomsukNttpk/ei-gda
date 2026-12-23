@@ -304,6 +304,8 @@ def run_assessment(assessment):
     """Execute the frozen configuration against the attached evidence."""
     if not assessment.config_snapshot_json:
         raise ValueError('ต้องยืนยันขอบเขตการประเมินก่อน')
+    from services.workflow import hold_if_unchanged  # imported here: workflow imports this module back
+    started_at = (assessment.workflow_status, assessment.workflow_version)  # read before any commit below reloads them
     ensure_classification(assessment)  # every caller (run, submit, resubmit) must pass the same rule before a model can be chosen
     config = json_loads(assessment.config_snapshot_json)
     check = ensure_check(assessment, config)
@@ -318,6 +320,8 @@ def run_assessment(assessment):
     db.session.commit()
     provider, model_result = _call_model(assessment, analysis_text, items, evidence_map, config)
     core_note, core_scored = _run_core_hybrid(assessment, check, files, analysis_text)  # before the findings are written: it waits on the model too
+    hold_if_unchanged(assessment, *started_at)
+    check.report_pdf_path = None  # the old System PDF shows the earlier score
     if not core_scored:  # an earlier score came from earlier evidence. Cleared only after the model calls, so a refused submit rolls this back.
         check.compliance_results_json = check.standard_summary_json = check.kg_summary_json = check.maturity_level = None
         check.compliance_score = 0.0

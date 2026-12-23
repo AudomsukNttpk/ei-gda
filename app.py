@@ -283,10 +283,15 @@ def create_app():
         stored = json_loads(check.domain_review_json, default={}) or {}
         if 'domain_review_csrf' not in session:
             session['domain_review_csrf'] = secrets.token_urlsafe(32)
+        linked = ap.assessment_for_check(check)
+        locked = linked is not None and not wf.org_can_modify(linked)  # submitted or confirmed work is read-only
+        editable = not locked and (ap.EDIT in perms or (session.get('role') == 'admin' and ap.REVIEW in perms))
         if request.method == 'POST':
             if not secrets.compare_digest(request.form.get('csrf_token',''), session['domain_review_csrf']):
                 return 'Invalid form token', 400
-            if not (ap.EDIT in perms or (session.get('role') == 'admin' and ap.REVIEW in perms)):
+            if locked:
+                return 'งานนี้ส่งแล้วหรือยืนยันผลแล้ว จึงแก้ไขไม่ได้', 403
+            if not editable:
                 return 'Review updates restricted to owner and admin', 403
             statuses = {c['id']: request.form.get('status_' + c['id'], 'not_assessed') for c in pack['controls']}
             reasons = {c['id']:request.form.get('reason_' + c['id'], '').strip()[:500] for c in pack['controls']}
@@ -304,7 +309,7 @@ def create_app():
             flash('บันทึกการตรวจสอบหลักฐานแล้ว (ยังไม่ใช่ผลรับรองการปฏิบัติตามกฎหมาย)', 'success')
             return redirect(url_for('domain_review', check_id=check.id))
         return render_template('user/domain_review.html', check=check, pack=pack, stored=stored, csrf_token=session['domain_review_csrf'],
-                               editable=ap.EDIT in perms or (session.get('role') == 'admin' and ap.REVIEW in perms))
+                               editable=editable)
 
     @app.route('/dashboard')
     @login_required(role='user')
@@ -681,7 +686,8 @@ def create_app():
                                compliance_results=compliance_results, kg_summary=kg_summary, gemini_summary=gemini_summary, local_model_summary=local_model_summary,
                                category_summary=category_summary, maturity_distribution=maturity_distribution, grouped_assessment=grouped_assessment,
                                selected_standards=selected_standards, framework_by_code=framework_by_code, source_files=source_files,
-                               committee_assignments=committee_assignments, committee_review=committee_review, committee_reviews=committee_reviews)
+                               committee_assignments=committee_assignments, committee_review=committee_review, committee_reviews=committee_reviews,
+                               linked_assessment=ap.assessment_for_check(check))
 
     @app.route('/check/<int:check_id>/run-compliance', methods=['GET', 'POST'])
     @login_required(role='user')
@@ -689,6 +695,11 @@ def create_app():
         check = DocumentCheck.query.get_or_404(check_id)
         if ap.EDIT not in ap.check_permissions(check):
             return denied('document_check', check.id, ap.EDIT)
+        linked = ap.assessment_for_check(check)
+        if linked is not None:
+            # The assessment page checks the workflow status before it re-scores; this older route does not, so it never scores linked work.
+            flash('งานนี้ดูและประเมินจากหน้าผลการประเมินของ Assessment', 'info')
+            return redirect(url_for('gov.results', assessment_id=linked.id))
         if request.method == 'GET' and check.compliance_results_json:
             # Reloading a page must not resend documents to a model. Re-run requires POST.
             return redirect(url_for('view_check', check_id=check.id))
@@ -702,12 +713,6 @@ def create_app():
             analysis_text = check.extracted_text or ''
         retrieved_items = retrieve_relevant_items(graph, analysis_text, top_k=50)
         evidence_map = build_evidence_map(source_files, graph, json_loads) if source_files else {}
-        linked = ap.assessment_for_check(check)
-        if linked is not None:
-            # A check that belongs to a domain assessment follows the same classification rule as the domain run.
-            from services.classification import ensure_classification
-            if ensure_classification(linked):
-                db.session.commit()
         classification = (check.data_classification or 'open').lower()
         if classification not in ('open', 'confidential'):
             flash('Invalid document classification. Assessment was not sent.', 'danger')
@@ -721,7 +726,7 @@ def create_app():
             return redirect(url_for('view_check', check_id=check.id))
         # Same gate as the domain engine, also on every re-run (retry). No fallback to another provider.
         gated = source_files or [model_gate.LegacyText(check)]
-        allowed, reasons = model_gate.authorize(gated, provider, check, ap.assessment_for_check(check))
+        allowed, reasons = model_gate.authorize(gated, provider, check)
         if not allowed:
             model_gate.log_block('document_check', check.id, provider, reasons)
             check.processing_provider = provider + '_blocked'
@@ -862,7 +867,21 @@ def create_app():
 
         review = CommitteeReview.query.filter_by(check_id=check.id, committee_user_id=session['user_id']).first()
         existing_scores = json_loads(review.scores_json, default={}) if review else {}
+        wf_assessment = ap.assessment_for_check(check)
+        if wf_assessment is not None and not wf.in_workflow(wf_assessment):
+            wf_assessment = None  # legacy check: no workflow page to send the committee to
+        locked = wf_assessment is not None and wf_assessment.workflow_status == 'confirmed'
         if request.method == 'POST':
+            if locked:
+                flash('งานนี้ยืนยันผลแล้ว จึงแก้คะแนนและความเห็นไม่ได้', 'warning')
+                return redirect(url_for('committee_review', check_id=check.id))
+            if wf_assessment is not None:
+                # A confirm can arrive while the PDF below is built. Holding the row makes it wait for this save.
+                try:
+                    wf.hold_if_unchanged(wf_assessment, wf_assessment.workflow_status, wf_assessment.workflow_version)
+                except wf.WorkflowConflict as e:
+                    flash(str(e), 'warning')
+                    return redirect(url_for('committee_review', check_id=check_id))
             score_map = {}
             for item in all_items:
                 item_key = str(item['item_id'])
@@ -916,12 +935,9 @@ def create_app():
                     'system': round(sum(sys_scores)/len(sys_scores), 2),
                     'committee': round(sum(com_scores)/len(com_scores), 2)
                 })
-        wf_assessment = ap.assessment_for_check(check)
-        if wf_assessment is not None and not wf.in_workflow(wf_assessment):
-            wf_assessment = None  # legacy check: no workflow page to send the committee to
         return render_template('committee/review.html', assignment=assignment, check=check, source_files=source_files, all_items=all_items,
                                existing_scores=existing_scores, review=review, system_by_code=system_by_code,
-                               graph_rows=graph_rows, wf_assessment=wf_assessment, owner_waits=owner_waits(check))
+                               graph_rows=graph_rows, wf_assessment=wf_assessment, owner_waits=owner_waits(check), locked=locked)
 
     @app.route('/committee/check/<int:check_id>/source-pdf')
     @login_required(role='committee')
