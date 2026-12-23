@@ -1,5 +1,5 @@
 {% extends 'base.html' %}
-{% block title %}User Management · Ei-GDA{% endblock %}
+{% block title %}User Management · EI-DA{% endblock %}
 {% block content %}
 <div class="row g-4">
   <div class="col-xl-4">
@@ -29,7 +29,7 @@
               <td><span class="badge text-bg-light text-uppercase">{{ u.role }}</span></td>
               <td>{% if u.auth_provider == 'thaid' %}<span class="badge rounded-pill bg-primary-subtle text-primary"><i class="bi bi-shield-check me-1"></i>ThaiD</span>{% else %}<span class="badge rounded-pill bg-secondary-subtle text-secondary"><i class="bi bi-key me-1"></i>Local</span>{% endif %}</td>
               <td><span class="badge {{ 'bg-success-subtle text-success' if u.is_active else 'bg-danger-subtle text-danger' }}">{{ 'Active' if u.is_active else 'Disabled' }}</span></td>
-              <td><small>{{ u.last_login_at.strftime('%d %b %Y %H:%M') if u.last_login_at else 'Never' }}</small></td>
+              <td><small>{{ u.last_login_at|localtime('%d %b %Y %H:%M') if u.last_login_at else 'Never' }}</small></td>
               <td><span class="text-secondary small">{{ 'ThaiD' if u.auth_provider == 'thaid' else 'รหัสผ่าน (เก็บแบบ hash)' }}</span></td>
               <td>{% if u.role != 'admin' %}<form method="post" action="{{ url_for('toggle_user', user_id=u.id) }}"><button class="btn btn-sm btn-outline-warning">{{ 'Disable' if u.is_active else 'Enable' }}</button></form>{% endif %}</td>
             </tr>

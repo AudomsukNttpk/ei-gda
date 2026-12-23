@@ -13,9 +13,10 @@ from models import (AISystem, AssessmentRound, AuditLog, CommitteeAssignment, Cr
                     RevisionRequest, RoundParticipation, SubmissionRevision, User, WorkflowEvent)
 from services import access_policy as ap
 from services import workflow as wf
+from services.committee_feedback import committee_feedback
 from services.domain_catalog import content_hash, get_pack
 from services.domain_orchestrator import current_config
-from utils import json_dumps, json_loads, login_required
+from utils import json_dumps, json_loads, local_today, login_required
 
 bp = Blueprint('pilot', __name__)
 ROLE_LABELS = {'org_coordinator': 'ผู้ประสานงานสถาบัน', 'org_staff': 'เจ้าหน้าที่ที่ได้รับสิทธิ์', 'round_coordinator': 'ผู้ประสานรอบ',
@@ -53,7 +54,7 @@ def fromjson(value):
 def pilot_labels():
     return {'pilot_role_labels': ROLE_LABELS, 'wf_status_labels': wf.STATUS_LABELS, 'issue_labels': wf.ISSUE_LABELS,
             'severity_labels': wf.SEVERITY_LABELS, 'criteria_labels': CRITERIA_LABELS, 'round_labels': ROUND_LABELS, 'part_labels': PART_LABELS,
-            'judgement_labels': wf.JUDGEMENTS, 'event_labels': wf.EVENT_LABELS, 'today': date.today()}
+            'judgement_labels': wf.JUDGEMENTS, 'event_labels': wf.EVENT_LABELS, 'today': local_today()}
 
 
 def _is_criteria_manager():
@@ -264,7 +265,7 @@ def _dashboard_rows(rnd, detail):
                      'submitted': sum(1 for s in status if s not in (None, 'draft')), 'confirmed': sum(1 for s in status if s == 'confirmed'),
                      'in_review': sum(1 for s in status if s in ('assigned', 'in_review', 're_review', 'resubmitted')),
                      'changes_requested': sum(1 for s in status if s == 'changes_requested'),
-                     'overdue': bool(part.due_on and part.due_on < date.today() and (not status or any(s != 'confirmed' for s in status)) and part.status == 'accepted'),
+                     'overdue': bool(part.due_on and part.due_on < local_today() and (not status or any(s != 'confirmed' for s in status)) and part.status == 'accepted'),
                      'open_critical': sum(1 for i in issues if i.status != 'closed' and i.severity == 'critical'),
                      'open_issues': sum(1 for i in issues if i.status != 'closed'),
                      'open_controls': sorted({i.control_id for i in issues if i.status != 'closed'}) if detail else [],
@@ -348,7 +349,18 @@ def _workflow_context(a):
     editors = [m.user for m in OrganizationMembership.query.filter(OrganizationMembership.organization_id == a.organization_id,
                                                                    OrganizationMembership.role.in_(ap.EDITOR_ROLES), OrganizationMembership.is_active.is_(True)).all()] if a.organization_id else []
     files = DocumentFile.query.filter_by(check_id=a.check_id).order_by(DocumentFile.id).all() if a.check_id and ap.READ_SOURCE in perms else []
-    return {'a': a, 'perms': perms, 'issues': issues, 'revisions': [(r, json_loads(r.diff_json, default={}), json_loads(r.files_json, default=[])) for r in revisions],
+    review_progress = None  # reviewers only: how much of the committee's scoring is submitted, as a warning before "confirm"
+    if ap.REVIEW in perms and a.check is not None and a.workflow_status in wf.REVIEWING_STATES:
+        reviews, by_item, _ = committee_feedback(a.check, perms)
+        review_progress = {'reviews': len(reviews), 'sent': len(by_item), 'total': len(json_loads(a.check.compliance_results_json, default=[]))}
+    todo_issues, todo_judge = [], []  # reviewers only: exactly what the server will refuse to confirm over, listed before the click
+    if ap.REVIEW in perms and a.workflow_status in wf.REVIEWING_STATES:
+        blocking, unjudged = wf.confirm_blockers(a)
+        todo_issues, todo_judge = [(i.id, i.control_id) for i in blocking], [(f.id, f.control_id) for f in unjudged]
+        todo_ids = {f.id for f in unjudged}
+        findings = sorted(findings, key=lambda f: (f.id not in todo_ids, f.control_id))  # rows that need a judgement come first
+    no_reviewer = a.workflow_status in ('assigned', 'in_review', 're_review', 'changes_requested', 'resubmitted') and not any(x.is_active for x in assignments)
+    return {'a': a, 'perms': perms, 'review_progress': review_progress, 'todo_issues': todo_issues, 'todo_judge': todo_judge, 'no_reviewer': no_reviewer, 'issues': issues, 'revisions': [(r, json_loads(r.diff_json, default={}), json_loads(r.files_json, default=[])) for r in revisions],
             'events': events, 'assignments': assignments, 'users': users, 'config': config, 'findings': findings, 'controls': controls, 'editors': editors,
             'files': files, 'committee': User.query.filter_by(role='committee', is_active=True).order_by(User.full_name).all() if ap.ASSIGN in perms else [],
             'summary': json_loads(a.summary_json, default={}) if ap.VIEW in perms else {}, 'uid': session.get('user_id'),

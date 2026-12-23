@@ -18,7 +18,7 @@ from werkzeug.datastructures import FileStorage
 from werkzeug.security import generate_password_hash
 
 from extensions import db
-from utils import json_dumps
+from utils import json_dumps, local_today
 
 DEMO_DOMAIN = 'demo.invalid'
 THAI_FONTS = [os.getenv('DEMO_THAI_FONT', ''), '/System/Library/Fonts/Supplemental/Ayuthaya.ttf', '/System/Library/Fonts/Supplemental/Sathu.ttf',
@@ -159,7 +159,7 @@ def seed(app, password, upload_folder=None):
                                          published_by=users['criteria.approver'].id, note='[approve] อนุมัติในสภาพแวดล้อมสาธิต ไม่ใช่การรับรองจาก อว. หรือ สป.อว.')
             db.session.add(criteria[slug])
         db.session.flush()
-        today = date.today()
+        today = local_today()
         hed_round = AssessmentRound(code='DEMO-HED-2569-R1', title='รอบนำร่องธรรมาภิบาล AI สถาบันอุดมศึกษา 2569 (สาธิต)', owner_org_id=orgs['DEMO-OPS'].id,
                                     scope_th='นโยบาย AI และ Data Governance ระดับสถาบัน และกรณี AI ช่วยคัดกรองผู้สมัคร', opens_on=today - timedelta(days=7),
                                     closes_on=today + timedelta(days=45), criteria_set_id=criteria['higher_education'].id, status='open', is_demo=True,
@@ -219,10 +219,14 @@ def _prepare_case(app, user_id, round_id, slug, name, profile, files, submit):
     user = db.session.get(User, user_id)
     _as_user(user)
     rnd = db.session.get(AssessmentRound, round_id)
+    # Same rule as Step 2: only public data may be open, so the seeded cases are consistent with the platform's own policy.
+    from services.applicability import derive_classification
+    from services.domain_catalog import get_pack
+    classification = derive_classification((get_pack(db.session, slug, include_inactive=True) or {}).get('data_categories', []), profile.get('data_categories')) or 'confidential'
     a = DomainAssessment(user_id=user.id, domain_slug=slug, name=name, organization_name='', profile_json=json_dumps(profile),
                          status='draft', current_step=4, organization_id=session['org_id'], round_id=round_id, criteria_set_id=rnd.criteria_set_id,
                          criteria_version=rnd.criteria_set.version, created_by_id=user.id, responsible_user_id=user.id, workflow_status='draft',
-                         data_classification='open')
+                         data_classification=classification)
     from models import Organization
     a.organization_name = db.session.get(Organization, session['org_id']).name
     db.session.add(a)

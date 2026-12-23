@@ -65,7 +65,7 @@ class CatalogTests(unittest.TestCase):
         user_before = User.query.first().password_hash
         first = update_catalog(db.session)
         db.session.commit()
-        self.assertEqual(first['new_items'], 208)
+        self.assertEqual(first['new_items'], 228)
         self.assertGreater(first['new_standards'], 0)
         for item_id, expected in before.items():
             item = db.session.get(StandardItem, item_id)
@@ -103,11 +103,89 @@ class CatalogTests(unittest.TestCase):
         graph = build_knowledge_graph(db.session, [standard.id])
         self.assertEqual(sum(n['type'] == 'item' for n in graph['nodes']), 5)
 
+    def test_iso42001_items_join_the_normal_check_flow(self):
+        update_catalog(db.session)
+        db.session.commit()
+        from services.kg_service import build_knowledge_graph, retrieve_relevant_items
+        standard = Standard.query.filter_by(code='ISO42001').one()
+        graph = build_knowledge_graph(db.session, [standard.id])
+        items = [n for n in graph['nodes'] if n['type'] == 'item']
+        new_items = [n for n in items if n['item_code'].startswith('EIGDA-ISO42001-')]
+        self.assertEqual(len(new_items), 20)
+        self.assertEqual(len(items), 20)  # the 9 older items are retired so one topic is not scored twice
+        retired = StandardItem.query.filter_by(standard_id=standard.id, is_enabled=False).all()
+        self.assertEqual(len(retired), 9)  # ...but their rows stay, so old assessments still resolve them
+        update_catalog(db.session)
+        db.session.commit()
+        self.assertEqual(StandardItem.query.filter_by(standard_id=standard.id, is_enabled=False).count(), 9)  # idempotent
+        found = retrieve_relevant_items(graph, 'Our internal audit plan and management review minutes are attached.')
+        self.assertTrue({'EIGDA-ISO42001-10', 'EIGDA-ISO42001-11'} <= {n['item_code'] for n in found})
+        # A disabled item must not be loaded.
+        row = StandardItem.query.filter_by(item_code='EIGDA-ISO42001-10').one()
+        row.is_enabled = False
+        db.session.commit()
+        graph = build_knowledge_graph(db.session, [standard.id])
+        self.assertNotIn('EIGDA-ISO42001-10', {n.get('item_code') for n in graph['nodes']})
+        # The Governance suite already lists ISO42001, so the new items reach the normal "pick suite, run check" flow.
+        suite = Template.query.filter_by(name='AI Governance & Management').one()
+        self.assertIn('ISO42001', json_loads(suite.applicable_framework_codes_json))
+
+    def test_laws_and_guidelines_follow_the_seed_suite_mapping_but_iso_does_not_widen(self):
+        # A demo/server database whose suites list ISO only (or nothing) must gain the seed's non-ISO references.
+        foundation = Template.query.filter_by(name='AI Foundation & Architecture').one()
+        risk = Template.query.filter_by(name='AI Risk, Security & Privacy').one()
+        foundation.applicable_framework_codes_json = '[]'
+        risk.applicable_framework_codes_json = json_dumps(['ISO27001'])
+        db.session.commit()
+        update_catalog(db.session)
+        db.session.commit()
+        foundation_codes = json_loads(foundation.applicable_framework_codes_json)
+        risk_codes = json_loads(risk.applicable_framework_codes_json)
+        self.assertIn('NIST_AI_RMF', foundation_codes)  # a guideline/framework from the seed
+        self.assertIn('ETDA_AI_GOV', foundation_codes)
+        self.assertTrue({'TH_PDPA_2562', 'EU_AI_ACT_2024'} <= set(risk_codes))  # laws from the seed
+        self.assertIn('ISO27001', risk_codes)  # existing entries stay
+        # The seed also lists ISO38507 for this suite, but the researched catalog does not: ISO mapping stays catalog-driven.
+        self.assertNotIn('ISO38507', foundation_codes)
+        before = json_loads(risk.applicable_framework_codes_json)
+        update_catalog(db.session)
+        db.session.commit()
+        self.assertEqual(json_loads(risk.applicable_framework_codes_json), before)  # idempotent
+        # An admin who trimmed a suite's laws on the Test Suites page keeps that choice when the update runs again.
+        ethics = Template.query.filter_by(name='AI Ethics, Transparency & Trustworthiness').one()
+        ethics.applicable_framework_codes_json = json_dumps(['ISO22989', 'ETDA_AI_GOV'])  # PDPA and EU AI Act removed on purpose
+        db.session.commit()
+        update_catalog(db.session)
+        db.session.commit()
+        ethics_codes = json_loads(ethics.applicable_framework_codes_json)
+        self.assertNotIn('TH_PDPA_2562', ethics_codes)
+        self.assertNotIn('EU_AI_ACT_2024', ethics_codes)
+        self.assertIn('ETDA_AI_GOV', ethics_codes)
+
+    def test_import_script_preview_runs_on_sqlite(self):
+        # The demo server uses SQLite; the script once crashed there on a MySQL-only connect option.
+        import contextlib, io, tempfile
+        from unittest.mock import patch as mock_patch
+        import update_international_catalog as script
+        with tempfile.TemporaryDirectory() as tmp, mock_patch.multiple(
+                Config, SQLALCHEMY_DATABASE_URI=f'sqlite:///{tmp}/catalog.db', SQLALCHEMY_ENGINE_OPTIONS={}), \
+                mock_patch('sys.argv', ['update_international_catalog.py']):
+            from flask import Flask
+            seed_app = Flask('seed')
+            seed_app.config.from_object(Config)
+            db.init_app(seed_app)
+            with seed_app.app_context():
+                db.create_all()
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                script.main()
+        self.assertIn('Planned additions', out.getvalue())
+
     def test_catalog_integrity_and_seed_repeatability(self):
         catalog = load_catalog()
         codes = [s['code'] for s in catalog['standards']]
         self.assertEqual(len(codes), len(set(codes)))
-        self.assertEqual(len(item_metadata()), 208)
+        self.assertEqual(len(item_metadata()), 228)
         for standard in catalog['standards']:
             self.assertTrue(standard['reference_url'].startswith('https://www.iso.org/'))
             self.assertLessEqual(len(standard['name']), 255)

@@ -16,7 +16,7 @@ from sqlalchemy import update
 
 from extensions import db
 from services import access_policy as ap
-from utils import json_dumps, json_loads
+from utils import json_dumps, json_loads, local_today
 
 STATUS_LABELS = {None: 'ยังไม่เข้าวงจรส่งงาน', 'draft': 'ฉบับร่าง', 'submitted': 'ส่งครั้งแรกแล้ว', 'assigned': 'มอบหมายกรรมการแล้ว',
                  'in_review': 'อยู่ระหว่างทบทวน', 'changes_requested': 'ขอหลักฐานเพิ่ม', 'resubmitted': 'ส่งฉบับแก้ไขแล้ว',
@@ -82,14 +82,20 @@ def notify(user_ids, kind, title, link):
         db.session.add(Notification(user_id=user_id, kind=kind, title=title[:255], link=link))
 
 
-def _move(assessment, expected_version, allowed_from, to_status, extra=None):
-    """Atomic compare-and-set on (status, version). Raises WorkflowConflict if another screen won."""
-    from models import DomainAssessment
+def _check_can_move(assessment, expected_version, allowed_from):
+    """The cheap half of _move: the version and status checks. Callers that do slow work first (a model run) call this before it, so a stale or wrong-state request is refused at once."""
     current = assessment.workflow_status or 'draft'
     if expected_version is None or int(expected_version) != (assessment.workflow_version or 0):
         raise WorkflowConflict('ข้อมูลถูกเปลี่ยนจากหน้าจออื่นแล้ว กรุณาโหลดหน้าใหม่ก่อนดำเนินการ')
     if current not in allowed_from:
         raise WorkflowError(f'ทำรายการนี้ไม่ได้ในสถานะ "{STATUS_LABELS.get(current, current)}"')
+    return current
+
+
+def _move(assessment, expected_version, allowed_from, to_status, extra=None):
+    """Atomic compare-and-set on (status, version). Raises WorkflowConflict if another screen won."""
+    from models import DomainAssessment
+    current = _check_can_move(assessment, expected_version, allowed_from)
     values = {'workflow_status': to_status, 'workflow_version': DomainAssessment.workflow_version + 1, 'updated_at': datetime.utcnow()}
     values.update(extra or {})
     status_clause = DomainAssessment.workflow_status.is_(None) if assessment.workflow_status is None else DomainAssessment.workflow_status == assessment.workflow_status
@@ -101,6 +107,20 @@ def _move(assessment, expected_version, allowed_from, to_status, extra=None):
         raise WorkflowConflict('ข้อมูลถูกเปลี่ยนจากหน้าจออื่นแล้ว กรุณาโหลดหน้าใหม่ก่อนดำเนินการ')
     db.session.expire(assessment, ['workflow_status', 'workflow_version', 'updated_at'] + list((extra or {}).keys()))
     return current
+
+
+def hold_if_unchanged(assessment, status, version):
+    """After slow work: refuse to write if the work moved while we waited. The UPDATE also locks the row until commit.
+
+    An UPDATE, not a re-read: MySQL can answer a re-read from the snapshot taken before the wait.
+    """
+    from models import DomainAssessment
+    result = db.session.execute(update(DomainAssessment).where(DomainAssessment.id == assessment.id, DomainAssessment.workflow_status == status,
+                                                               DomainAssessment.workflow_version == version)
+                                .values(updated_at=datetime.utcnow()).execution_options(synchronize_session=False))
+    if result.rowcount != 1:
+        db.session.rollback()
+        raise WorkflowConflict('งานนี้ถูกส่งหรือเปลี่ยนสถานะระหว่างที่ระบบกำลังทำงาน จึงไม่ได้บันทึก')
 
 
 def _file_snapshot(assessment):
@@ -144,7 +164,10 @@ def _new_revision(assessment, note, responses=None):
 def _refresh_system_result(assessment):
     """Re-score from the frozen configuration so the system result matches the evidence being submitted."""
     from services.domain_orchestrator import run_assessment
+    before = _file_snapshot(assessment)
     run_assessment(assessment)
+    if _file_snapshot(assessment) != before:  # the work is still a draft during the minutes-long run, so a colleague can add or delete files
+        raise WorkflowConflict('มีการเพิ่มหรือลบไฟล์หลักฐานระหว่างที่ระบบกำลังประเมิน ยังไม่ได้ส่งงาน กรุณาตรวจรายการไฟล์แล้วกดส่งอีกครั้ง')
 
 
 def _round_coordinators(assessment):
@@ -181,10 +204,11 @@ def submit(assessment, expected_version, note=''):
     _need(assessment, ap.EDIT)
     if not assessment.config_snapshot_json:
         raise WorkflowError('ต้องยืนยันขอบเขต Control ก่อนส่ง')
-    if not assessment.data_classification:
-        raise WorkflowError('ต้องเลือกระดับเอกสารก่อนส่ง')
+    from services.classification import ensure_classification
+    ensure_classification(assessment)  # an older draft without a classification is settled here, not blocked
+    _check_can_move(assessment, expected_version, ('draft',))  # refuse a stale or wrong-state request before the minute-long model run, not after
+    _refresh_system_result(assessment)  # before the move: it commits ahead of the slow model call, and the status change must stay in one commit with its revision and event
     _move(assessment, expected_version, ('draft',), 'submitted', {'submitted_at': datetime.utcnow()})
-    _refresh_system_result(assessment)
     row = _new_revision(assessment, note)
     _event(assessment, 'submit', 'draft', 'submitted', note, row.revision_no)
     notify(_round_coordinators(assessment), 'submitted', f'มีงานส่งใหม่: {assessment.name}', _link(assessment))
@@ -299,8 +323,9 @@ def resubmit(assessment, expected_version, note=''):
     missing = [r.control_id for r in open_rows if not (r.response_note or '').strip()]
     if missing:
         raise WorkflowError('กรุณาชี้แจงทุกประเด็นที่เปิดอยู่ก่อนส่งฉบับแก้ไข: ' + ', '.join(missing))
+    _check_can_move(assessment, expected_version, ('changes_requested',))
+    _refresh_system_result(assessment)  # before the move, for the same reason as in submit
     _move(assessment, expected_version, ('changes_requested',), 'resubmitted')
-    _refresh_system_result(assessment)
     row = _new_revision(assessment, note, {str(r.id): r.response_note for r in open_rows})
     for issue in open_rows:
         issue.status, issue.responded_in_revision, issue.version = 'responded', row.revision_no, (issue.version or 0) + 1
@@ -349,6 +374,8 @@ def close_issue(assessment, issue, expected_issue_version, note, evidence_refs):
 def reopen_issue(assessment, issue, expected_issue_version, note):
     from models import RevisionRequest
     _need(assessment, ap.REVIEW)
+    if assessment.workflow_status not in REVIEWING_STATES:
+        raise WorkflowError('เปิดประเด็นอีกครั้งได้ระหว่างการทบทวนเท่านั้น')
     if issue.verifier_user_id != _uid() or issue.status != 'responded':
         raise WorkflowForbidden('เฉพาะผู้ตรวจที่ระบุไว้ และเฉพาะประเด็นที่ตอบกลับแล้ว')
     if len((note or '').strip()) < MIN_REASON:
@@ -389,18 +416,24 @@ def judge_control(assessment, finding, judgement, reason, level=None):
     db.session.commit()
 
 
-def confirm(assessment, expected_version, note=''):
+def confirm_blockers(assessment):
+    """What still stops "confirm": (critical issues not closed, findings the committee must still judge). One place, so the page can list them before the reviewer clicks."""
     from models import DomainFinding, RevisionRequest
-    _need(assessment, ap.REVIEW)
     blocking = RevisionRequest.query.filter(RevisionRequest.assessment_id == assessment.id, RevisionRequest.status != 'closed',
-                                            RevisionRequest.severity.in_(BLOCKING_SEVERITIES)).all()
+                                            RevisionRequest.severity.in_(BLOCKING_SEVERITIES)).order_by(RevisionRequest.id).all()
+    findings = DomainFinding.query.filter_by(assessment_id=assessment.id).order_by(DomainFinding.control_id).all()
+    issue_controls = {r.control_id for r in RevisionRequest.query.filter_by(assessment_id=assessment.id).all()}
+    unjudged = [f for f in findings if f.state != 'not_applicable' and (f.critical or f.control_id in issue_controls) and not f.judgement]
+    return blocking, unjudged
+
+
+def confirm(assessment, expected_version, note=''):
+    _need(assessment, ap.REVIEW)
+    blocking, unjudged = confirm_blockers(assessment)
     if blocking:
         raise WorkflowError('ยังมีประเด็นสำคัญมากที่ยังไม่ปิด: ' + ', '.join(r.control_id for r in blocking))
-    findings = DomainFinding.query.filter_by(assessment_id=assessment.id).all()
-    issue_controls = {r.control_id for r in RevisionRequest.query.filter_by(assessment_id=assessment.id).all()}
-    unjudged = sorted(f.control_id for f in findings if f.state != 'not_applicable' and (f.critical or f.control_id in issue_controls) and not f.judgement)
     if unjudged:
-        raise WorkflowError('กรรมการต้องบันทึกผลรายข้อของ Control วิกฤตและ Control ที่มีประเด็นก่อนยืนยัน: ' + ', '.join(unjudged))
+        raise WorkflowError('กรรมการต้องบันทึกผลรายข้อของ Control วิกฤตและ Control ที่มีประเด็นก่อนยืนยัน: ' + ', '.join(f.control_id for f in unjudged))
     current = assessment.workflow_status
     _move(assessment, expected_version, REVIEWING_STATES, 'confirmed', {'confirmed_at': datetime.utcnow()})
     _event(assessment, 'confirm', current, 'confirmed', note)
@@ -439,7 +472,7 @@ def close_round(rnd, complete, reason=''):
 
 
 def is_overdue(due_on, status):
-    return bool(due_on and due_on < date.today() and status not in ('confirmed',))
+    return bool(due_on and due_on < local_today() and status not in ('confirmed',))
 
 
 def content_digest(payload):

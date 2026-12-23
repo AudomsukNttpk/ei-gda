@@ -4,11 +4,14 @@ Content comes from the same result context as the on-screen report. Evidence is 
 no document text beyond the short snippets already shown on the results page.
 """
 import io
-from datetime import datetime
+from datetime import datetime, timezone
 from html import escape
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import fitz
+
+from config import Config
 
 FONT_DIR = Path(__file__).resolve().parent.parent / 'static' / 'fonts'
 CSS = """
@@ -68,12 +71,14 @@ def _pct(value):
 def build_html(context, generated_at=None, demo=False):
     a, config, summary, rows = context['assessment'], context['config'], context['summary'], context['rows']
     generated_at = generated_at or datetime.utcnow()
+    # Stored times are naive UTC; the report shows them in the pilot's time zone and names it.
+    local_stamp = generated_at.replace(tzinfo=timezone.utc).astimezone(ZoneInfo(Config.APP_TIMEZONE)).strftime('%Y-%m-%d %H:%M')
     labels = config.get('labels') or {}
     profile = config.get('profile') or {}
     out = [f"<h1>รายงานผลการประเมิน: {_e(a.name)}</h1>",
            f"<p>{_e(a.organization_name)} · {_e(config.get('domain_title_th'))}"
            f"{' · ' + _e(labels.get(profile.get('use_case')) or profile.get('use_case_custom')) if (labels.get(profile.get('use_case')) or profile.get('use_case_custom')) else ''}</p>",
-           f"<p class='muted'>สร้างเมื่อ {generated_at.strftime('%Y-%m-%d %H:%M')} UTC · pack {_e(a.pack_version)} · scoring {_e(a.scoring_version)}"
+           f"<p class='muted'>สร้างเมื่อ {local_stamp} ({_e(Config.APP_TIMEZONE)}) · pack {_e(a.pack_version)} · scoring {_e(a.scoring_version)}"
            f"{' · ชุดเกณฑ์ ' + _e(a.criteria_set.code) + ' ' + _e(a.criteria_version) if a.criteria_set else ''}"
            f"{' · สถานะงาน ' + WORKFLOW.get(a.workflow_status, '') if a.workflow_status else ''} · snapshot {_e((a.snapshot_hash or '')[:16])}</p>"]
     if demo or (a.criteria_set and a.criteria_set.is_demo):
@@ -119,7 +124,8 @@ def build_html(context, generated_at=None, demo=False):
         lines = []
         for req in row['requirements']:
             hits = ', '.join(f"{_wrap(e['filename'])}{' หน้า ' + str(e['page']) if e.get('page') else ''}" for e in req['evidence'][:3])
-            lines.append(f"<p>· {_wrap(req['title'])}: {hits or '<span class=\"bad\">ยังขาด</span>'}</p>")
+            hits = hits or '<span class="bad">ยังขาด</span>'  # kept out of the f-string: Python 3.11 rejects a backslash there
+            lines.append(f"<p>· {_wrap(req['title'])}: {hits}</p>")
         if lines:
             evidence_blocks.append(f"<h3>{_e(f.control_id)}</h3>" + ''.join(lines))
     out.append('</table>')
@@ -161,8 +167,8 @@ def render_pdf(html, title=''):
     doc = fitz.open(stream=buffer.getvalue(), filetype='pdf')
     for number, page in enumerate(doc, 1):
         page.insert_font(fontname='th', fontfile=str(FONT_DIR / 'Sarabun-Regular.ttf'))
-        page.insert_text((40, page.rect.height - 24), f'Ei-GDA · หน้า {number}/{doc.page_count}', fontsize=7.5, fontname='th', color=(0.4, 0.45, 0.5))
-    doc.set_metadata({'title': title, 'producer': 'Ei-GDA', 'creator': 'Ei-GDA'})
+        page.insert_text((40, page.rect.height - 24), f'EI-DA · หน้า {number}/{doc.page_count}', fontsize=7.5, fontname='th', color=(0.4, 0.45, 0.5))
+    doc.set_metadata({'title': title, 'producer': 'EI-DA', 'creator': 'EI-DA'})
     data = doc.tobytes(garbage=3, deflate=True)
     doc.close()
     return data

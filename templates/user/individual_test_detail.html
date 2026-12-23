@@ -1,0 +1,52 @@
+{% extends 'base.html' %}{% import 'gov/_macros.html' as ui %}
+{% set parts = standard.name.split(' — ', 1) %}{% set draft = standard.source_type.endswith('_draft') %}
+{% block title %}{{ parts[0] }} · Individual Test · EI-DA{% endblock %}{% block page_title %}Individual Test{% endblock %}
+{% block head %}<script defer src="{{ url_for('static', filename='js/individual-test.js') }}"></script>{% endblock %}
+{% block breadcrumb %}{{ ui.crumbs([('Individual Test', url_for('individual_test')), (suite.name, url_for('individual_test', type=kind) ~ '#it-suite-' ~ suite.id), (parts[0], None)]) }}{% endblock %}
+{% block content %}
+<div class="gov dc fluid-page ov ov-canvas" style="--accent:var(--seal)">
+ <div class="dc-frame">
+  <header class="dc-head"><h1>{{ parts[0] }}</h1>
+   <p class="dc-qs ov-sub">{{ parts[1] if parts|length > 1 else standard.code }} · {{ count }} เกณฑ์ตรวจ{% if draft %} · <span class="dc-draft">ฉบับร่าง</span>{% endif %}</p>
+  </header>
+
+  <div class="dc-stage it-layout">
+   <section class="dc-panel ov-recent" aria-labelledby="it-cases">
+    <div class="dc-bh ov-bh"><span class="dc-mark" aria-hidden="true"></span><h2 class="ov-h" id="it-cases">เกณฑ์ที่ใช้ตรวจ</h2><span class="dc-bn">{{ categories|length }} หมวด</span></div>
+    {% if draft %}<p class="dc-desc-note"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> มาตรฐานนี้ยังอยู่ระหว่างพัฒนา เกณฑ์เป็นคำถามความพร้อมที่สรุปจากขอบเขตสาธารณะ ไม่ใช่ข้อกำหนดทางการ</p>{% endif %}
+    {% if derived %}<p class="dc-desc-note"><i class="bi bi-info-circle" aria-hidden="true"></i> เกณฑ์ขึ้นต้น EIGDA- เป็นคำถามความพร้อมที่ EI-DA สรุปจากขอบเขตสาธารณะของมาตรฐาน ไม่ใช่ข้อกำหนดทางการหรือเกณฑ์รับรอง</p>{% endif %}
+    <div class="it-cases">
+     {% for cat, rows in categories.items() %}
+     <details class="it-cat"{{ ' open' if loop.first }}><summary><span>{{ cat }}</span><span class="dc-bn">{{ rows|length }}</span></summary>
+      <ul>{% for r in rows %}<li><strong>{{ r.item.item_code }}</strong> {{ r.item.title }}<small>หลักฐานที่คาดหวัง: {{ r.evidence }}</small></li>{% endfor %}</ul>
+     </details>
+     {% endfor %}
+    </div>
+   </section>
+
+   <aside class="dc-panel ov-recent it-side" aria-labelledby="it-upload">
+    <div class="dc-bh ov-bh"><span class="dc-mark" aria-hidden="true"></span><h2 class="ov-h" id="it-upload">ตรวจเอกสาร</h2></div>
+    {% if can_upload %}
+    <form id="individualForm" method="post" action="{{ url_for('upload_document') }}" enctype="multipart/form-data" data-loading-title="กำลังตรวจเอกสาร" data-loading-message="ระบบกำลังอัปโหลดเอกสารและตรวจตามเกณฑ์ {{ parts[0] }}">
+     <input type="hidden" name="individual_test" value="1">
+     <input type="hidden" name="return_to" value="{{ url_for('individual_test_detail', code=standard.code) }}">
+     <input type="hidden" name="test_suite_id" value="{{ suite.id }}">
+     <input type="hidden" name="standard_ids" value="{{ standard.id }}">
+     <input type="hidden" name="domain_slug" value="general">
+     <input type="hidden" name="classification_acknowledged" id="itAck" value="">
+     <fieldset class="it-field"><legend>ระดับการเปิดเผยเอกสาร</legend>
+      <label class="it-choice"><input class="form-check-input" type="radio" name="data_classification" value="open" required><i class="bi bi-globe2" aria-hidden="true"></i><span><strong>Open</strong><small>เอกสารเปิดเผยได้</small></span></label>
+      <label class="it-choice"><input class="form-check-input" type="radio" name="data_classification" value="confidential" required><i class="bi bi-shield-lock" aria-hidden="true"></i><span><strong>Confidential</strong><small>เอกสารภายในหรือข้อมูลลับ</small></span></label>
+     </fieldset>
+     <label class="it-ack"><input class="form-check-input" type="checkbox" id="itAckBox" required><span id="itAckText">เลือกระดับเอกสารก่อน แล้วติ๊กรับทราบ</span></label>
+     <div class="it-field"><label for="itFiles" class="form-label">เอกสาร PDF (รวมไม่เกิน 30 MB)</label>
+      <input class="form-control" id="itFiles" type="file" name="pdf_files" accept="application/pdf,.pdf" multiple required>
+      <ul id="itFileList" class="it-files" aria-live="polite"></ul></div>
+     <button type="submit" class="btn btn-primary it-submit"><i class="bi bi-check2-square me-2" aria-hidden="true"></i>เริ่มตรวจ</button>
+    </form>
+    {% else %}<p class="small-note ov-empty">การตรวจทำได้เฉพาะบัญชีผู้ใช้งาน ส่วนผู้ดูแลดูเกณฑ์และผลได้</p>{% endif %}
+    {% if recent %}<h3 class="it-sub">งานตรวจล่าสุดของมาตรฐานนี้</h3><ul class="it-recent">{% for c in recent %}<li><a href="{{ url_for('view_check', check_id=c.id) }}">{{ c.original_filename }}</a><small>{{ '%.1f'|format(c.compliance_score) ~ '%' if c.compliance_results_json else 'ยังไม่ตรวจ' }} · {{ c.created_at|localtime }}</small></li>{% endfor %}</ul>{% endif %}
+   </aside>
+  </div>
+ </div>
+</div>{% endblock %}

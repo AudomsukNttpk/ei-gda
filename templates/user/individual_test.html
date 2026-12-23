@@ -1,0 +1,39 @@
+{% extends 'base.html' %}{% import 'gov/_macros.html' as ui %}
+{% block title %}Individual Test · EI-DA{% endblock %}{% block page_title %}Individual Test{% endblock %}
+{% block content %}
+<div class="gov dc fluid-page ov ov-canvas" style="--accent:var(--seal)">
+ <div class="dc-frame">
+  <header class="dc-head"><h1>Individual Test</h1>
+   <p class="dc-qs ov-sub">เลือกมาตรฐาน กฎหมาย หรือแนวปฏิบัติที่ต้องการ แล้วตรวจเอกสารทีละรายการ</p>
+  </header>
+
+  <div class="dc-stage">
+   <nav aria-label="หมวดอ้างอิง"><ul class="nav nav-tabs gov-tabs it-tabs">{% for t in tabs %}<li class="nav-item"><a class="nav-link {{ 'active' if t.key == kind }}" href="{{ url_for('individual_test', type=t.key) }}"{{ ' aria-current="page"'|safe if t.key == kind }}>{{ t.label }} <span class="dc-bn">{{ t.count }}</span></a></li>{% endfor %}</ul></nav>
+   {% for g in groups %}
+   <section class="dc-panel ov-recent" aria-labelledby="it-suite-{{ g.suite.id }}">
+    <div class="dc-bh ov-bh it-head"><span class="dc-mark" aria-hidden="true"></span><span class="dc-pill">{{ g.code }}</span><h2 class="ov-h" id="it-suite-{{ g.suite.id }}">{{ g.suite.name }}</h2><span class="dc-bn it-count">{{ g.standards|length }} มาตรฐาน</span></div>
+    {% if g.standards %}<div class="it-grid">
+     {% for row in g.standards %}{% set st = row.standard %}{% set parts = st.name.split(' — ', 1) %}{% set draft = st.source_type.endswith('_draft') %}
+     {% if row.count %}<a class="it-tile" href="{{ url_for('individual_test_detail', code=st.code, suite=g.suite.id) }}">
+     {% else %}<div class="it-tile is-off" aria-disabled="true">{% endif %}
+      <strong class="it-code" title="{{ st.name }}">{{ parts[0] }}</strong>
+      {% if parts|length > 1 %}<span class="it-name">{{ parts[1] }}</span>{% endif %}
+      <span class="it-foot"><span class="it-meta">{% if draft %}<span class="dc-draft">ฉบับร่าง</span>{% endif %}<span>{{ (row.count ~ ' เกณฑ์ตรวจ') if row.count else 'ยังไม่มีเกณฑ์' }}</span></span>{% if row.count %}<span class="it-go">เริ่มตรวจ <i class="bi bi-chevron-right" aria-hidden="true"></i></span>{% endif %}</span>
+     {% if row.count %}</a>{% else %}</div>{% endif %}
+     {% endfor %}
+    </div>{% else %}<p class="small-note ov-empty">ยังไม่มีมาตรฐานที่เปิดใช้งานในชุดนี้</p>{% endif %}
+   </section>
+   {% else %}
+   <section class="dc-panel ov-recent"><p class="small-note ov-empty">ยังไม่มีรายการในหมวดนี้</p></section>
+   {% endfor %}
+
+   <section class="dc-panel ov-recent" aria-labelledby="it-recent">
+    <div class="dc-bh ov-bh"><span class="dc-mark" aria-hidden="true"></span><h2 class="ov-h" id="it-recent">งานตรวจล่าสุด</h2></div>
+    {% if recent %}<div class="table-scroll ov-table"><table class="table-clean"><thead><tr><th>มาตรฐาน</th><th>เอกสาร</th><th>ระดับ</th><th>คะแนน</th><th>วันที่</th></tr></thead><tbody>
+     {% for c in recent %}<tr><td><a href="{{ url_for('view_check', check_id=c.id) }}">{{ c.assessment_use_case[prefix|length:] }}</a></td><td>{{ c.original_filename }}</td><td>{{ (c.data_classification or '-')|capitalize }}</td><td>{{ '%.1f'|format(c.compliance_score) ~ '%' if c.compliance_results_json else 'ยังไม่ตรวจ' }}</td><td>{{ c.created_at|localtime }}</td></tr>{% endfor %}
+    </tbody></table></div>
+    {% else %}<p class="small-note ov-empty">ยังไม่มีงานตรวจ เลือกมาตรฐานด้านบนเพื่อเริ่ม</p>{% endif %}
+   </section>
+  </div>
+ </div>
+</div>{% endblock %}

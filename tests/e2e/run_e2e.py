@@ -3,6 +3,7 @@
 Usage: python tests/e2e/run_e2e.py <base_url> <screenshot_dir>
 """
 import io
+import re
 import sys
 from pathlib import Path
 
@@ -56,7 +57,7 @@ def main():
         page.on('response', lambda r: server_errors.append(f'{r.status} {r.url}') if r.status >= 500 else None)
 
         login(page, 'owner@e2e.invalid')
-        check('portal loads after login', page.locator('h1', has_text='EI-GDA Governance Intelligence Platform').is_visible())
+        check('portal loads after login', page.locator('h1', has_text='EI-DA Governance Intelligence Platform').is_visible())
         check('eight domain cards (5 original + 2 pilot + administrative court)', page.locator('.domain-card').count() == 8)
         check('portal stats are real zero', page.locator('.stat b').first.inner_text() == '0')
         page.screenshot(path=SHOTS / '01_portal.png', full_page=True)
@@ -98,6 +99,7 @@ def main():
         page.fill('#purpose', 'ช่วยเจ้าหน้าที่จัดลำดับความเร่งด่วน')
         page.locator('input[name=data_categories][value="HLT.DATA.HEALTH"]').check()
         page.locator('input[name=decision_impact][value=assistive]').check()
+        check('step 2 says where each data level goes', page.get_by_text('ใช้โมเดลภายในเท่านั้น').count() >= 1 and page.get_by_text('ส่งให้ Google Gemini').count() >= 1)
         page.screenshot(path=SHOTS / '05_step2.png', full_page=True)
         page.get_by_role('button', name='บันทึกและไปต่อ').click()
         page.wait_for_url('**/step/3')
@@ -109,19 +111,18 @@ def main():
 
         page.goto(assessment_url + '/step/1')
         check('resume keeps values', page.input_value('#name') == 'E2E EMS Triage' and page.input_value('#org_type') == 'HLT.ORG.EMS')
-        page.goto(assessment_url + '/step/4')
-        check('all eight suites listed', page.locator('details.acc').count() == 8)
+        page.goto(assessment_url + '/step/3')  # laws/standards and Test Suites are one page; /step/4 redirects here
+        check('all eight suites listed', page.locator('details.acc > summary > strong:text-matches("^TS\d+$")').count() == 8)
+        check('suites say where they come from', page.get_by_text('Test Suite นี้มาจาก').count() >= 1)
         page.locator('details.acc').nth(3).locator('summary').click()
         check('TS04 has EMS-02', page.locator('details.acc').nth(3).get_by_text('EMS-02').count() >= 1)
         check('exclusion reason shown', page.get_by_text('ไม่รวม:').count() >= 1)
         page.screenshot(path=SHOTS / '07_step4.png', full_page=True)
         page.get_by_role('button', name='ยืนยันขอบเขตและไปแนบหลักฐาน').click()
         page.wait_for_url('**/step/5')
-        check('open option disabled for sensitive data', page.locator('input[name=data_classification][value=open]').is_disabled())
-        page.locator('input[name=data_classification][value=confidential]').check()
-        page.check('#ack')
-        page.get_by_role('button', name='บันทึกระดับเอกสาร').click()
-        page.wait_for_load_state()
+        check('classification form hidden on step 5', page.locator('input[name=data_classification]').count() == 0)
+        run_page = page.request.get(assessment_url + '/step/6').text()  # the rule, not the form: health data must be confidential
+        check('sensitive data is confidential on the run page', re.search(r'ระดับเอกสาร</div><div class="v"[^>]*>\s*confidential\s*<', run_page) is not None)
         page.set_input_files('#pdf_files', str(fake))
         page.get_by_role('button', name='อัปโหลด').click()
         page.wait_for_load_state()
@@ -174,7 +175,7 @@ def main():
         check('JSON export', page.request.get(assessment_url + '/report.json').status == 200)
         check('KG export', page.request.get(assessment_url + '/kg.json').status == 200)
         page.goto(BASE + '/overview')
-        check('portal now counts real work', page.locator('.stat b').nth(3).inner_text() == '1' or page.locator('.stat b').nth(2).inner_text() == '1')
+        check('portal now counts real work', page.locator('.ov-n').nth(3).inner_text() == '1' or page.locator('.ov-n').nth(2).inner_text() == '1')
         check('notification lists pending item', page.locator('.notice-dot').count() == 1)
 
         other = browser.new_context()
